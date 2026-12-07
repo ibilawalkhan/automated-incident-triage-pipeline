@@ -1,0 +1,3 @@
+{
+  "python.analysis.extraPaths": ["./src/responder_lambda"]
+}

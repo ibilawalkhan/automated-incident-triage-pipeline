@@ -3,8 +3,8 @@ from typing import Any
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
-from responder_lambda.config import EvidenceConfig
 
+from responder_lambda.config import EvidenceConfig
 from responder_lambda.evidence.condenser import condense_logs
 from responder_lambda.evidence.redactor import redact_text
 
@@ -83,13 +83,11 @@ def get_alarm_configuration(
     alarm_name: str,
 ) -> dict:
     """Retrieve the metric dimensions needed to identify the workload."""
-    print(f"Retrieving alarm configuration for: {alarm_name}")
 
     response = cloudwatch.describe_alarms(
         AlarmNames=[alarm_name],
         AlarmTypes=["MetricAlarm"],
     )
-    print(f"DescribeAlarms response: {response}")
 
     alarms = response.get("MetricAlarms", [])
 
@@ -177,7 +175,6 @@ def collect_metrics(
         EndTime=breach_time + timedelta(minutes=config.window_after_minutes),
         ScanBy="TimestampAscending",
     )
-    print(f"GetMetricData response: {response}")
 
     metric_names = {f"m{index}": name for index, (name, _) in enumerate(metrics)}
 
@@ -227,7 +224,6 @@ def collect_logs(
         endTime=int(end_time.timestamp() * 1000),
         limit=config.max_log_events,
     )
-    print(f"FilterLogEvents response: {response}")
 
     raw_events = []
 
@@ -244,7 +240,6 @@ def collect_logs(
             }
         )
 
-    print(f"Filtered log events: {len(raw_events)}")
     return condense_logs(
         raw_events,
         max_total_bytes=config.max_log_evidence_bytes,

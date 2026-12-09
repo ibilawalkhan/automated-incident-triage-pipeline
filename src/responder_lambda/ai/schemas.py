@@ -47,6 +47,11 @@ class IncidentReport(BaseModel):
     @field_validator("summary")
     @classmethod
     def validate_summary_sentences(cls, value: str) -> str:
+        value = value.strip()
+
+        if not value:
+            raise ValueError("Summary cannot be empty.")
+
         sentence_count = sum(value.count(mark) for mark in (".", "!", "?"))
 
         if sentence_count > 3:

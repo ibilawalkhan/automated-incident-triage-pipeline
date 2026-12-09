@@ -1,39 +1,68 @@
-import os
-from dataclasses import dataclass
+from typing import Literal
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-@dataclass(frozen=True)
-class EvidenceConfig:
+class EvidenceConfig(BaseSettings):
     """Bound AWS evidence retrieval to control cost and data exposure."""
 
-    log_window_minutes: int = 15
-    metric_window_minutes: int = 15
-    window_after_minutes: int = 5
-    max_log_events: int = 200
-    max_log_evidence_bytes: int = 16_000
+    model_config = SettingsConfigDict(
+        env_prefix="EVIDENCE_",
+        extra="ignore",
+        frozen=True,
+    )
+
+    log_window_minutes: int = Field(default=15, gt=0)
+    metric_window_minutes: int = Field(default=15, gt=0)
+    window_after_minutes: int = Field(default=5, ge=0)
+    max_log_events: int = Field(default=200, gt=0)
+
+    max_log_evidence_bytes: int = Field(
+        default=16_000,
+        gt=0,
+        validation_alias="EVIDENCE_MAX_LOG_BYTES",
+    )
 
     @classmethod
     def from_env(cls) -> "EvidenceConfig":
-        return cls(
-            log_window_minutes=int(os.getenv("EVIDENCE_LOG_WINDOW_MINUTES", "15")),
-            metric_window_minutes=int(
-                os.getenv("EVIDENCE_METRIC_WINDOW_MINUTES", "15")
-            ),
-            window_after_minutes=int(os.getenv("EVIDENCE_WINDOW_AFTER_MINUTES", "5")),
-            max_log_events=int(os.getenv("EVIDENCE_MAX_LOG_EVENTS", "200")),
-            max_log_evidence_bytes=int(os.getenv("EVIDENCE_MAX_LOG_BYTES", "16000")),
-        )
+        """Preserve the existing configuration loading interface."""
+        return cls()
 
-    def __post_init__(self) -> None:
-        values = (
-            self.log_window_minutes,
-            self.metric_window_minutes,
-            self.max_log_events,
-            self.max_log_evidence_bytes,
-        )
 
-        if any(value <= 0 for value in values):
-            raise ValueError("Evidence limits must be positive")
+class AIProviderConfig(BaseSettings):
+    """Configure AI provider selection and model resource limits."""
 
-        if self.window_after_minutes < 0:
-            raise ValueError("Window after minutes cannot be negative")
+    model_config = SettingsConfigDict(
+        env_prefix="AI_",
+        extra="ignore",
+        frozen=True,
+    )
+
+    provider: Literal["openai", "bedrock", "anthropic"] = "openai"
+
+    model: str = Field(
+        default="gpt-4.1-mini",
+        min_length=1,
+    )
+
+    temperature: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=2.0,
+    )
+
+    max_input_tokens: int = Field(
+        default=12_000,
+        gt=0,
+    )
+
+    max_output_tokens: int = Field(
+        default=2_000,
+        gt=0,
+    )
+
+    openai_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias="OPENAI_API_KEY",
+    )

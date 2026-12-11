@@ -176,22 +176,33 @@ Do not introduce another file until the current file has been tested and reviewe
 
 11. Current Project Milestone
 
-Current milestone: Step 23.2.2 — AI Provider Gateway.
+Current milestone: Phase 5 — LangGraph Incident Analysis (in progress).
 
-Completed:
+Phase 4 — AI Provider Gateway (Step 23.2.2) is complete.
+
+Completed (statuses use the vocabulary in PROJECT_REQUIREMENTS.md section 23):
 
 AWS event-driven incident pipeline.
 GitHub Actions CI/CD.
-Evidence collection, condensation and redaction.
-Pydantic incident report schemas.
+Evidence collection, condensation and redaction (mock tested).
+Pydantic incident report schemas (unit tested).
+AI Provider Gateway: src/responder_lambda/ai/provider.py (mock tested; not tested against the live OpenAI API).
+Workflow state and collect_evidence_node: ai/state.py and ai/nodes.py (mock tested).
+pytest.ini sets pythonpath so tests run without a PYTHONPATH environment variable.
 
-Immediate development task: Implement the modular AI Provider Gateway.
+Not yet done: analyze node, validate node, graph assembly, analyze_alarm(event).
 
-The next file is:
+Known gaps are recorded in PROJECT_REQUIREMENTS.md section 19.1. The most important is that the deployed Lambda package contains only lambda_function.py.
 
-src/responder_lambda/ai/provider.py
+Immediate development task: to be agreed before any code is written.
 
-Do not implement it until we have reviewed the existing configuration and dependency requirements.
+Candidates:
+
+The analyze node (uses get_chat_model and prompts/analyze_v1.md, tested with a fake model).
+The validate node (evidence ID citation validation).
+A packaging design decision for deploying the evidence and AI modules.
+
+Do not implement the next file until we have reviewed the existing files it depends on and I have approved the plan.
 
 12. Final Rule
 

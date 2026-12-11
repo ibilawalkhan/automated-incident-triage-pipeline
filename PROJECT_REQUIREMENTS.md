@@ -146,7 +146,9 @@ Preserve existing CI/CD implementation.
 Implement one file at a time.
 Test each implementation step before proceeding.
 Avoid unnecessary architectural complexity.
-Do not deploy without explicit approval. 4. AWS Environment
+Do not deploy without explicit approval.
+
+4. AWS Environment
 Configuration Value
 AWS region ap-southeast-2
 Region name Asia Pacific (Sydney)
@@ -744,7 +746,9 @@ Analysis failures.
 Fallback reports generated.
 SQS processing failures.
 External integration failures.
-Lambda execution duration. 13. Evaluation Strategy
+Lambda execution duration.
+
+13. Evaluation Strategy
 
 A golden incident dataset will be used to evaluate the quality and reliability of AI-generated incident reports.
 
@@ -944,71 +948,78 @@ Measure actual token usage before estimating incident-analysis costs.
 The project must never introduce an unnecessarily expensive architecture when a simpler AWS-managed service is sufficient.
 
 18. Development Environment and Repository
-    Development environment
-    Component Configuration
-    Operating system Windows
-    Editor Visual Studio Code
-    Terminal Git Bash
-    Python 3.13
-    Virtual environment .venv
-    Repository GitHub
-    Development branch development
-    AWS authentication IAM Identity Center
-    Deployment authentication GitHub OIDC
-    Current project structure
-    text
-    incident-copilot/
-    │
-    ├── .github/
-    │ └── workflows/
-    │ ├── ci.yml
-    │ ├── ci.yml.backup
-    │ ├── deploy.yml
-    │ └── deploy.yml.backup
-    │
-    ├── infrastructure/
-    │
-    ├── src/
-    │ ├── chaos_lambda/
-    │ │ └── lambda_function.py
-    │ │
-    │ └── responder_lambda/
-    │ ├── lambda_function.py
-    │ ├── handler.py
-    │ ├── config.py
-    │ │
-    │ ├── ai/
-    │ │ ├── **init**.py
-    │ │ ├── schemas.py
-    │ │ └── provider.py
-    │ │
-    │ ├── evidence/
-    │ │ ├── **init**.py
-    │ │ ├── collector.py
-    │ │ ├── condenser.py
-    │ │ └── redactor.py
-    │ │
-    │ └── prompts/
-    │ └── analyze_v1.md
-    │
-    ├── tests/
-    │ ├── fixtures/
-    │ │ └── cloudwatch_alarm.json
-    │ │
-    │ ├── ai/
-    │ ├── test_chaos_lambda.py
-    │ ├── test_responder_lambda.py
-    │ ├── test_evidence_collector.py
-    │ ├── test_log_condenser.py
-    │ └── test_redaction.py
-    │
-    ├── .gitignore
-    ├── README.md
-    ├── requirements.md
-    ├── automated-incident-triage-pipeline.md
-    ├── requirements.txt
-    ├── pytest.ini
-    └── cdk.json
+
+Development environment
+
+| Component | Configuration |
+| --- | --- |
+| Operating system | Windows |
+| Editor | Visual Studio Code |
+| Terminal | Git Bash |
+| Python | 3.13 |
+| Virtual environment | .venv |
+| Repository | GitHub |
+| Development branch | development |
+| AWS authentication | IAM Identity Center |
+| Deployment authentication | GitHub OIDC |
+
+Current project structure
+
+Last reviewed: 2026-12-11, against the repository contents.
+
+```text
+incident-copilot/
+├── .github/
+│   └── workflows/
+│       ├── ci.yml
+│       └── deploy.yml            (*.yml.backup files exist locally but are git-ignored)
+├── .vscode/
+│   └── settings.json
+├── infrastructure/               (empty placeholder; CDK is planned for Phase 10)
+├── src/
+│   ├── chaos_lambda/
+│   │   └── lambda_function.py
+│   └── responder_lambda/
+│       ├── lambda_function.py    (deployed handler: validates and logs only)
+│       ├── handler.py            (empty placeholder)
+│       ├── config.py
+│       ├── ai/
+│       │   ├── __init__.py
+│       │   ├── schemas.py
+│       │   ├── provider.py
+│       │   ├── state.py
+│       │   └── nodes.py          (collect_evidence_node only)
+│       ├── evidence/
+│       │   ├── __init__.py
+│       │   ├── collector.py
+│       │   ├── condenser.py
+│       │   └── redactor.py
+│       └── prompts/
+│           └── analyze_v1.md
+├── tests/
+│   ├── fixtures/
+│   │   └── cloudwatch_alarm.json
+│   ├── ai/
+│   │   ├── test_incident_schemas.py
+│   │   ├── test_provider.py
+│   │   └── test_nodes.py
+│   ├── print_evidence.py         (manual helper script, not a test)
+│   ├── test_chaos_lambda.py
+│   ├── test_responder_lambda.py
+│   ├── test_evidence_collector.py
+│   ├── test_log_condenser.py
+│   └── test_redaction.py
+├── .gitignore
+├── CLAUDE.md
+├── PROJECT_REQUIREMENTS.md       (this document)
+├── README.md
+├── requirements.txt
+├── pytest.ini
+└── cdk.json                      (empty placeholder)
+```
+
+Planned documents that do not exist yet: automated-incident-triage-pipeline.md,
+architecture.md, security.md, deployment.md, troubleshooting.md and the ADR documents.
 
 This structure is an evolving target. Existing working files must not be reorganized unnecessarily.
 
@@ -1055,7 +1066,7 @@ Schema validation.
 Insufficient-evidence support.
 Phase 4 — AI Provider Gateway
 
-Status: Development milestone
+Status: Implemented and mock tested (not tested against the live OpenAI API)
 
 Modular provider interface.
 OpenAI initial implementation.
@@ -1063,9 +1074,15 @@ Model configuration.
 Temperature and token limits.
 Fake provider for tests.
 No external API dependency in CI.
+
+Not yet done in this phase:
+
+max_input_tokens is configured but not enforced.
+No request timeout or retry settings are applied to the model client.
+Only OpenAI is implemented. The bedrock and anthropic provider values are accepted by configuration but raise NotImplementedError.
 Phase 5 — LangGraph Incident Analysis
 
-Status: Planned
+Status: In progress
 
 Workflow state.
 Evidence collection node.
@@ -1074,6 +1091,9 @@ Validation node.
 Structured model output.
 Evidence citation validation.
 analyze_alarm(event) application entry point.
+
+Implemented and mock tested: IncidentAnalysisState (ai/state.py) and collect_evidence_node (ai/nodes.py).
+Not started: analyze node, validate node, graph assembly and analyze_alarm(event).
 Phase 6 — Reliability and Fallback
 
 Status: Planned
@@ -1150,6 +1170,29 @@ Test recovery after application restarts.
 
 Human approval must never be confused with automatic AWS remediation.
 
+19.1 Known gaps
+
+Last reviewed: 2026-12-11. These findings come from reading the code and running
+the offline test suite locally. No live AWS checks were performed.
+
+Packaging: CI zips only src/responder_lambda/lambda_function.py, and the ZIP validation
+asserts that this is the only file. The evidence and AI modules and all third-party
+packages are therefore not deployed. The ZIP, Lambda layer or container image decision
+is open, and the 250 MB unzipped limit applies.
+Dependencies: requirements.txt is unpinned except for pydantic. pytest is listed with
+runtime dependencies, and ruff and pip-audit are installed ad hoc in CI.
+Evidence collection: no pagination is implemented. Log retrieval returns the oldest
+events in the window rather than those nearest the breach. A single log line larger
+than the evidence size limit can remove all log evidence. state_reason is not passed
+through the redactor.
+Lambda timeout: the 30 second timeout is likely too short for AI analysis. Any change
+must also review the SQS visibility timeout, currently 180 seconds.
+Dead-letter queue: EventBridge and SQS consumer failures share one DLQ (see section 5).
+Open design decisions: whether severity is rule-based or model-suggested, the
+idempotency key for an incident, and how concurrent LLM calls are limited.
+Documentation: README.md is UTF-16 encoded and still describes Amazon Bedrock as the
+AI provider.
+
 20. Definition of Done
 
 The core AI incident analysis milestone is complete when the following requirements are demonstrated.
@@ -1195,14 +1238,16 @@ External integration verification
 Slack receives the structured incident report.
 Jira creates the corresponding ticket.
 Duplicate processing does not create duplicate tickets.
-External integration failures are handled appropriately. 21. Engineering Documentation
+External integration failures are handled appropriately.
+
+21. Engineering Documentation
 
 The repository should gradually include the following documentation:
 
 Document Purpose
 README.md Project introduction and getting started
-requirements.md Master project specification
-automated-incident-triage-pipeline.md Implementation progress and technical journal
+PROJECT_REQUIREMENTS.md Master project specification
+automated-incident-triage-pipeline.md Implementation progress and technical journal (planned, not yet in the repository)
 architecture.md Detailed architecture and diagrams
 security.md Security model and IAM permissions
 deployment.md Deployment and infrastructure instructions

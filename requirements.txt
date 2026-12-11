@@ -2,5 +2,6 @@ pytest
 boto3
 pydantic>=2,<3
 pydantic-settings
+langgraph
 langchain
 langchain-openai

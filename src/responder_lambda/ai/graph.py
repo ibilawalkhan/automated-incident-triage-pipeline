@@ -16,6 +16,11 @@ from responder_lambda.ai.nodes import (
 from responder_lambda.ai.provider import ProviderConfigurationError, get_chat_model
 from responder_lambda.ai.resilience import FAILURE_NOT_CONFIGURED, RetryPolicy
 from responder_lambda.ai.state import IncidentAnalysisState
+from responder_lambda.ai.trace import (
+    build_start_metadata,
+    record_outcome,
+    tracing_scope,
+)
 from responder_lambda.config import AIProviderConfig, EvidenceConfig
 
 # The workflow is linear (four nodes). This hard cap guarantees that a future
@@ -113,12 +118,20 @@ def build_graph(
             jitter=jitter,
         )
 
+    def finalize(state: IncidentAnalysisState) -> dict:
+        result = finalize_node(state)
+
+        # Safe outcome metadata for the trace. A no-op when tracing is off.
+        record_outcome({**state, **result})
+
+        return result
+
     graph = StateGraph(IncidentAnalysisState)
 
     graph.add_node("collect_evidence", collect)
     graph.add_node("analyze", analyze)
     graph.add_node("validate", validate_node)
-    graph.add_node("finalize", finalize_node)
+    graph.add_node("finalize", finalize)
 
     graph.add_edge(START, "collect_evidence")
     graph.add_conditional_edges(
@@ -144,6 +157,7 @@ def analyze_alarm(
     budget: TimeBudget | None = None,
     sleep: Callable[[float], None] = time.sleep,
     jitter: Callable[[], float] = random.random,
+    tracing_client_factory: Callable[..., Any] | None = None,
 ) -> dict:
     """Investigate one CloudWatch alarm event and return the final state.
 
@@ -151,6 +165,9 @@ def analyze_alarm(
     Any analysis or validation failure, including a missing API key, produces
     an evidence-only fallback report. The state's "analysis_mode" says which
     kind of report it is and "error" keeps the safe failure code.
+
+    Tracing is off unless INCIDENT_TRACING is "true". When on, LangSmith gets
+    allowlisted metadata only: all inputs and outputs are hidden.
     """
 
     graph = build_graph(
@@ -164,7 +181,19 @@ def analyze_alarm(
         jitter=jitter,
     )
 
-    return graph.invoke(
-        {"event": event},
-        config={"recursion_limit": MAX_GRAPH_STEPS},
-    )
+    try:
+        ai_config = AIProviderConfig()
+        provider, model_name = ai_config.provider, ai_config.model
+    # Invalid settings are reported by the analyze step as a fallback. Tracing
+    # metadata must never be the reason a run fails.
+    except Exception:  # noqa: BLE001
+        provider, model_name = None, None
+
+    with tracing_scope(
+        build_start_metadata(event, provider=provider, model=model_name),
+        client_factory=tracing_client_factory,
+    ):
+        return graph.invoke(
+            {"event": event},
+            config={"recursion_limit": MAX_GRAPH_STEPS},
+        )

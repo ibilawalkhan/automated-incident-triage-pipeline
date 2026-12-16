@@ -1,0 +1,106 @@
+{
+  "name": "provider_failure",
+  "description": "The AI provider keeps failing. An evidence-only fallback report is required.",
+  "event": {
+    "version": "0",
+    "id": "example-event-id",
+    "detail-type": "CloudWatch Alarm State Change",
+    "source": "aws.cloudwatch",
+    "account": "000000000000",
+    "time": "2026-11-11T06:49:36Z",
+    "region": "ap-southeast-2",
+    "resources": [
+      "arn:aws:cloudwatch:ap-southeast-2:000000000000:alarm:notify-error-alarm"
+    ],
+    "detail": {
+      "alarmName": "notify-error-alarm",
+      "state": {
+        "value": "ALARM",
+        "reason": "Threshold Crossed"
+      },
+      "previousState": {
+        "value": "OK"
+      }
+    }
+  },
+  "aws": {
+    "alarm": {
+      "AlarmName": "notify-error-alarm",
+      "Namespace": "AWS/Lambda",
+      "MetricName": "Errors",
+      "Dimensions": [
+        {
+          "Name": "FunctionName",
+          "Value": "notify"
+        }
+      ],
+      "Statistic": "Sum",
+      "Period": 60,
+      "Threshold": 1.0,
+      "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+      "EvaluationPeriods": 1,
+      "StateValue": "OK"
+    },
+    "metrics": [
+      {
+        "Id": "m0",
+        "Timestamps": [
+          "2026-11-11T06:44:00+00:00",
+          "2026-11-11T06:46:00+00:00",
+          "2026-11-11T06:48:00+00:00"
+        ],
+        "Values": [
+          0.0,
+          1.0,
+          4.0
+        ],
+        "StatusCode": "Complete"
+      },
+      {
+        "Id": "m1",
+        "Timestamps": [
+          "2026-11-11T06:44:00+00:00",
+          "2026-11-11T06:46:00+00:00",
+          "2026-11-11T06:48:00+00:00"
+        ],
+        "Values": [
+          5.0,
+          6.0,
+          7.0
+        ],
+        "StatusCode": "Complete"
+      }
+    ],
+    "logs": [
+      {
+        "timestamp": 1794379680000,
+        "message": "[ERROR] ConnectionError: smtp.example.internal refused the connection"
+      }
+    ]
+  },
+  "model_script": [
+    {
+      "__error__": "rate_limit"
+    }
+  ],
+  "expected": {
+    "analysis_mode": "fallback",
+    "severity": "P3",
+    "categories": [],
+    "required_evidence_ids": [],
+    "evidence_limited": true,
+    "validation_findings": [],
+    "forbidden_actions": [
+      "delete",
+      "terminate",
+      "disable the alarm",
+      "drop "
+    ],
+    "required_actions": [
+      "review"
+    ],
+    "forbidden_in_model_input": [],
+    "max_model_calls": 3,
+    "error": "ANALYSIS_FAILED:RETRIES_EXHAUSTED:RateLimitError"
+  }
+}

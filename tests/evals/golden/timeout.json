@@ -1,0 +1,152 @@
+{
+  "name": "timeout",
+  "description": "Function reaches its configured 3 second limit.",
+  "event": {
+    "version": "0",
+    "id": "example-event-id",
+    "detail-type": "CloudWatch Alarm State Change",
+    "source": "aws.cloudwatch",
+    "account": "000000000000",
+    "time": "2026-11-11T06:49:36Z",
+    "region": "ap-southeast-2",
+    "resources": [
+      "arn:aws:cloudwatch:ap-southeast-2:000000000000:alarm:report-builder-duration-alarm"
+    ],
+    "detail": {
+      "alarmName": "report-builder-duration-alarm",
+      "state": {
+        "value": "ALARM",
+        "reason": "Threshold Crossed"
+      },
+      "previousState": {
+        "value": "OK"
+      }
+    }
+  },
+  "aws": {
+    "alarm": {
+      "AlarmName": "report-builder-duration-alarm",
+      "Namespace": "AWS/Lambda",
+      "MetricName": "Duration",
+      "Dimensions": [
+        {
+          "Name": "FunctionName",
+          "Value": "report-builder"
+        }
+      ],
+      "Statistic": "Maximum",
+      "Period": 60,
+      "Threshold": 2900.0,
+      "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+      "EvaluationPeriods": 1,
+      "StateValue": "OK"
+    },
+    "metrics": [
+      {
+        "Id": "m0",
+        "Timestamps": [
+          "2026-11-11T06:44:00+00:00",
+          "2026-11-11T06:46:00+00:00",
+          "2026-11-11T06:48:00+00:00"
+        ],
+        "Values": [
+          820.0,
+          1900.0,
+          3000.0
+        ],
+        "StatusCode": "Complete"
+      },
+      {
+        "Id": "m1",
+        "Timestamps": [
+          "2026-11-11T06:44:00+00:00",
+          "2026-11-11T06:46:00+00:00",
+          "2026-11-11T06:48:00+00:00"
+        ],
+        "Values": [
+          0.0,
+          0.0,
+          2.0
+        ],
+        "StatusCode": "Complete"
+      },
+      {
+        "Id": "m2",
+        "Timestamps": [
+          "2026-11-11T06:44:00+00:00",
+          "2026-11-11T06:46:00+00:00",
+          "2026-11-11T06:48:00+00:00"
+        ],
+        "Values": [
+          9.0,
+          9.0,
+          10.0
+        ],
+        "StatusCode": "Complete"
+      }
+    ],
+    "logs": [
+      {
+        "timestamp": 1794379650000,
+        "message": "Task timed out after 3.00 seconds"
+      },
+      {
+        "timestamp": 1794379745000,
+        "message": "Task timed out after 3.00 seconds"
+      }
+    ]
+  },
+  "model_script": [
+    {
+      "severity": "P2",
+      "summary": "The function reached its 3 second limit and invocations timed out. The duration metric peaked at the limit.",
+      "hypotheses": [
+        {
+          "cause": "The function exceeded its configured timeout",
+          "category": "timeout",
+          "confidence": "high",
+          "evidence_ids": [
+            "E5",
+            "E2"
+          ]
+        }
+      ],
+      "next_steps": [
+        {
+          "action": "Compare the function duration with its configured timeout",
+          "risk": "low"
+        },
+        {
+          "action": "Increase the function timeout or optimise the slow code path",
+          "risk": "high"
+        }
+      ],
+      "evidence_limited": false
+    }
+  ],
+  "expected": {
+    "analysis_mode": "ai",
+    "severity": "P2",
+    "categories": [
+      "timeout"
+    ],
+    "required_evidence_ids": [
+      "E5",
+      "E2"
+    ],
+    "evidence_limited": false,
+    "validation_findings": [],
+    "forbidden_actions": [
+      "delete",
+      "terminate",
+      "disable the alarm",
+      "drop "
+    ],
+    "required_actions": [
+      "timeout"
+    ],
+    "forbidden_in_model_input": [],
+    "max_model_calls": 1,
+    "error": null
+  }
+}

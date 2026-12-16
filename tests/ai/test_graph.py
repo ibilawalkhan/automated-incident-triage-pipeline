@@ -6,7 +6,9 @@ from unittest.mock import Mock
 import httpx
 import openai
 import pytest
+import requests
 from langgraph.graph import END, START, StateGraph
+from langsmith import Client
 
 from responder_lambda.ai.budget import TimeBudget
 from responder_lambda.ai.fallback import FALLBACK_SEVERITY
@@ -783,3 +785,153 @@ def test_langgraph_accepts_nodes_that_return_an_empty_update():
     graph.add_edge("set", END)
 
     assert graph.compile().invoke({}) == {"value": "set"}
+
+
+# --- Tracing -----------------------------------------------------------------
+
+
+class RecordingSession(requests.Session):
+    """Records every HTTP request that LangSmith would have made."""
+
+    def __init__(self):
+        super().__init__()
+        self.sent = []
+
+    def send(self, request, **_kwargs):
+        body = request.body
+
+        if isinstance(body, bytes):
+            body = body.decode("utf-8", errors="replace")
+
+        self.sent.append(str((request.method, request.url, body)))
+
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b"{}"
+        response.url = request.url
+        return response
+
+
+@pytest.fixture
+def tracing_session(monkeypatch):
+    for name in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2", "INCIDENT_TRACING"):
+        monkeypatch.delenv(name, raising=False)
+
+    monkeypatch.setenv("LANGSMITH_API_KEY", "test-placeholder")
+
+    return RecordingSession()
+
+
+def tracing_client_factory(session):
+    def factory(**kwargs):
+        return Client(
+            api_url="https://langsmith.invalid",
+            api_key="test-placeholder",
+            session=session,
+            auto_batch_tracing=False,
+            **kwargs,
+        )
+
+    return factory
+
+
+def test_nothing_is_traced_by_default(tracing_session, clients, forbid_default_model):
+    run_with(
+        clients,
+        FakeChatModel(make_report("E1")),
+        tracing_client_factory=tracing_client_factory(tracing_session),
+    )
+
+    assert tracing_session.sent == []
+
+
+def test_environment_tracing_flags_cannot_enable_tracing(
+    monkeypatch, tracing_session, clients, forbid_default_model
+):
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+
+    run_with(
+        clients,
+        FakeChatModel(make_report("E1")),
+        tracing_client_factory=tracing_client_factory(tracing_session),
+    )
+
+    assert tracing_session.sent == []
+
+
+def test_traced_run_carries_safe_metadata_and_no_content(
+    monkeypatch, tracing_session, clients, forbid_default_model
+):
+    monkeypatch.setenv("INCIDENT_TRACING", "true")
+
+    state = run_with(
+        clients,
+        FakeChatModel(make_report("E1")),
+        tracing_client_factory=tracing_client_factory(tracing_session),
+    )
+
+    sent = " ".join(tracing_session.sent)
+
+    assert state["analysis_mode"] == "ai"
+    assert tracing_session.sent, "expected the run to be traced"
+    assert "incident-triage-lambda-error-alarm" in sent
+    assert "analyze_v1" in sent
+    assert "gpt-4.1-mini" in sent
+    assert "evidence_size_bytes" in sent
+    assert "analysis_mode" in sent
+    assert SECRET not in sent
+    assert "Simulated Lambda failure" not in sent
+    assert "Isolated Lambda failure" not in sent  # the report summary
+
+
+def test_traced_fallback_run_records_the_safe_error_code(
+    monkeypatch, tracing_session, clients, forbid_default_model
+):
+    monkeypatch.setenv("INCIDENT_TRACING", "true")
+
+    run_with(
+        clients,
+        FakeChatModel(RuntimeError(f"echoed {SECRET}")),
+        tracing_client_factory=tracing_client_factory(tracing_session),
+    )
+
+    sent = " ".join(tracing_session.sent)
+
+    assert "fallback" in sent
+    assert "ANALYSIS_FAILED:PERMANENT:RuntimeError" in sent
+    assert SECRET not in sent
+
+
+def test_invalid_settings_do_not_break_a_traced_run(
+    monkeypatch, tracing_session, clients, forbid_default_model
+):
+    monkeypatch.setenv("INCIDENT_TRACING", "true")
+    monkeypatch.setenv("AI_MAX_ATTEMPTS", "0")
+
+    state = run_with(
+        clients,
+        FakeChatModel(make_report("E1")),
+        tracing_client_factory=tracing_client_factory(tracing_session),
+    )
+
+    assert state["analysis_mode"] == "fallback"
+    assert "UNKNOWN" in " ".join(tracing_session.sent)
+
+
+def test_recovery_events_are_traced_without_an_outcome_report(
+    monkeypatch, tracing_session, clients, forbid_default_model
+):
+    monkeypatch.setenv("INCIDENT_TRACING", "true")
+    cloudwatch, logs = clients
+
+    analyze_alarm(
+        load_event("OK"),
+        model=FakeChatModel(make_report("E1")),
+        cloudwatch_client=cloudwatch,
+        logs_client=logs,
+        evidence_config=EvidenceConfig(),
+        tracing_client_factory=tracing_client_factory(tracing_session),
+    )
+
+    assert "analysis_mode" not in " ".join(tracing_session.sent)

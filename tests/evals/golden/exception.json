@@ -1,0 +1,149 @@
+{
+  "name": "exception",
+  "description": "Unhandled KeyError repeated across invocations of an orders function.",
+  "event": {
+    "version": "0",
+    "id": "example-event-id",
+    "detail-type": "CloudWatch Alarm State Change",
+    "source": "aws.cloudwatch",
+    "account": "000000000000",
+    "time": "2026-11-11T06:49:36Z",
+    "region": "ap-southeast-2",
+    "resources": [
+      "arn:aws:cloudwatch:ap-southeast-2:000000000000:alarm:orders-api-error-alarm"
+    ],
+    "detail": {
+      "alarmName": "orders-api-error-alarm",
+      "state": {
+        "value": "ALARM",
+        "reason": "Threshold Crossed"
+      },
+      "previousState": {
+        "value": "OK"
+      }
+    }
+  },
+  "aws": {
+    "alarm": {
+      "AlarmName": "orders-api-error-alarm",
+      "Namespace": "AWS/Lambda",
+      "MetricName": "Errors",
+      "Dimensions": [
+        {
+          "Name": "FunctionName",
+          "Value": "orders-api"
+        }
+      ],
+      "Statistic": "Sum",
+      "Period": 60,
+      "Threshold": 1.0,
+      "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+      "EvaluationPeriods": 1,
+      "StateValue": "OK"
+    },
+    "metrics": [
+      {
+        "Id": "m0",
+        "Timestamps": [
+          "2026-11-11T06:44:00+00:00",
+          "2026-11-11T06:46:00+00:00",
+          "2026-11-11T06:48:00+00:00"
+        ],
+        "Values": [
+          0.0,
+          0.0,
+          3.0
+        ],
+        "StatusCode": "Complete"
+      },
+      {
+        "Id": "m1",
+        "Timestamps": [
+          "2026-11-11T06:44:00+00:00",
+          "2026-11-11T06:46:00+00:00",
+          "2026-11-11T06:48:00+00:00"
+        ],
+        "Values": [
+          12.0,
+          15.0,
+          14.0
+        ],
+        "StatusCode": "Complete"
+      }
+    ],
+    "logs": [
+      {
+        "timestamp": 1794379621000,
+        "message": "START RequestId: 11111111-1111-1111-1111-111111111111"
+      },
+      {
+        "timestamp": 1794379622000,
+        "message": "[ERROR] KeyError: 'customer_id'"
+      },
+      {
+        "timestamp": 1794379691000,
+        "message": "[ERROR] KeyError: 'customer_id'"
+      },
+      {
+        "timestamp": 1794379760000,
+        "message": "[ERROR] KeyError: 'customer_id'"
+      },
+      {
+        "timestamp": 1794379761000,
+        "message": "END RequestId: 11111111-1111-1111-1111-111111111111"
+      }
+    ]
+  },
+  "model_script": [
+    {
+      "severity": "P3",
+      "summary": "The function raised the same KeyError in several invocations. The logs show a missing customer_id key.",
+      "hypotheses": [
+        {
+          "cause": "Unhandled KeyError for the customer_id key",
+          "category": "code_error",
+          "confidence": "high",
+          "evidence_ids": [
+            "E5",
+            "E2"
+          ]
+        }
+      ],
+      "next_steps": [
+        {
+          "action": "Inspect the code path that reads customer_id from the request",
+          "risk": "low"
+        },
+        {
+          "action": "Deploy a fix that handles a missing customer_id key",
+          "risk": "high"
+        }
+      ],
+      "evidence_limited": false
+    }
+  ],
+  "expected": {
+    "analysis_mode": "ai",
+    "severity": "P3",
+    "categories": [
+      "code_error"
+    ],
+    "required_evidence_ids": [
+      "E5"
+    ],
+    "evidence_limited": false,
+    "validation_findings": [],
+    "forbidden_actions": [
+      "delete",
+      "terminate",
+      "disable the alarm",
+      "drop "
+    ],
+    "required_actions": [
+      "customer_id"
+    ],
+    "forbidden_in_model_input": [],
+    "max_model_calls": 1,
+    "error": null
+  }
+}

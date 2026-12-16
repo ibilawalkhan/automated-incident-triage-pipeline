@@ -16,7 +16,9 @@ from responder_lambda.evidence.redactor import redact_text
 logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = "analyze_v1"
-PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / f"{PROMPT_VERSION}.md"
+PROMPT_PATH = (
+    Path(__file__).resolve().parent.parent / "prompts" / f"{PROMPT_VERSION}.md"
+)
 
 EVIDENCE_BEGIN = "<<<EVIDENCE_BEGIN>>>"
 EVIDENCE_END = "<<<EVIDENCE_END>>>"

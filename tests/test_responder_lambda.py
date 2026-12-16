@@ -1,6 +1,10 @@
 import importlib.util
 import json
+import logging
+import sys
 from pathlib import Path
+
+import pytest
 
 module_path = (
     Path(__file__).resolve().parents[1]
@@ -140,3 +144,233 @@ def test_lambda_handler_rejects_failed_message_without_id():
         assert False, "Expected ValueError"
     except ValueError:
         pass
+
+
+# --- Optional AI analysis (off by default) -----------------------------------
+
+SECRET_TEXT = "hunter2 internal log text"
+
+
+class FakeReport:
+    def __init__(self):
+        self.severity = "P3"
+        self.summary = f"summary containing {SECRET_TEXT}"
+        self.hypotheses = [object(), object()]
+
+
+def make_state(**overrides):
+    state = {
+        "event": {},
+        "evidence_bundle": {"ignored": False},
+        "incident_report": FakeReport(),
+        "analysis_mode": "ai",
+        "validation_errors": ["HYPOTHESIS_1_REMOVED"],
+        "error": None,
+    }
+    state.update(overrides)
+    return state
+
+
+@pytest.fixture
+def analysis_calls(monkeypatch):
+    calls = []
+
+    def fake_analyze_alarm(event, **kwargs):
+        calls.append((event, kwargs))
+        return make_state()
+
+    monkeypatch.setattr("responder_lambda.ai.graph.analyze_alarm", fake_analyze_alarm)
+    return calls
+
+
+@pytest.fixture
+def analysis_on(monkeypatch):
+    monkeypatch.setenv(lambda_function.AI_ANALYSIS_ENV, "true")
+
+
+@pytest.fixture(autouse=True)
+def analysis_off_by_default(monkeypatch):
+    monkeypatch.delenv(lambda_function.AI_ANALYSIS_ENV, raising=False)
+
+
+def test_analysis_is_off_by_default(analysis_calls):
+    lambda_function.process_incident(create_valid_record())
+
+    assert analysis_calls == []
+
+
+@pytest.mark.parametrize("value", ["", "false", "True", "TRUE", "1", "yes", " true"])
+def test_only_the_exact_value_true_enables_analysis(monkeypatch, analysis_calls, value):
+    monkeypatch.setenv(lambda_function.AI_ANALYSIS_ENV, value)
+
+    lambda_function.process_incident(create_valid_record())
+
+    assert analysis_calls == []
+
+
+def test_analysis_modules_are_not_imported_when_off(monkeypatch):
+    """The deployed zip holds only lambda_function.py, so off must not import."""
+
+    monkeypatch.setitem(sys.modules, "responder_lambda.ai.graph", None)
+
+    response = lambda_function.lambda_handler(
+        {"Records": [create_valid_record()]}, None
+    )
+
+    assert response == {"batchItemFailures": []}
+
+
+def test_file_loads_when_the_analysis_modules_are_not_packaged(monkeypatch):
+    """Simulates the deployed zip: only lambda_function.py, nothing else.
+
+    A top-level import of the analysis code would fail here, at load time,
+    and every incident message would fail on a cold start.
+    """
+
+    monkeypatch.setitem(sys.modules, "responder_lambda.ai.graph", None)
+    monkeypatch.setitem(sys.modules, "responder_lambda.ai", None)
+
+    fresh_spec = importlib.util.spec_from_file_location(
+        "responder_lambda_fresh_load", module_path
+    )
+    fresh_module = importlib.util.module_from_spec(fresh_spec)
+    fresh_spec.loader.exec_module(fresh_module)
+
+    response = fresh_module.lambda_handler({"Records": [create_valid_record()]}, None)
+
+    assert response == {"batchItemFailures": []}
+
+
+def test_analysis_runs_with_the_event_and_context(analysis_on, analysis_calls):
+    context = object()
+
+    lambda_function.process_incident(create_valid_record(), context)
+
+    event, kwargs = analysis_calls[0]
+
+    assert event["detail"]["alarmName"] == "IncidentTriage-TestAlarm"
+    assert kwargs == {"context": context}
+
+
+def test_handler_passes_its_context_through(analysis_on, analysis_calls):
+    context = object()
+
+    lambda_function.lambda_handler({"Records": [create_valid_record()]}, context)
+
+    assert analysis_calls[0][1]["context"] is context
+
+
+def test_validation_failures_never_start_analysis(analysis_on, analysis_calls):
+    event = {"Records": [{"messageId": "bad", "body": "{invalid-json}"}]}
+
+    response = lambda_function.lambda_handler(event, None)
+
+    assert analysis_calls == []
+    assert response == {"batchItemFailures": [{"itemIdentifier": "bad"}]}
+
+
+def test_only_safe_fields_are_logged(analysis_on, analysis_calls, caplog):
+    with caplog.at_level(logging.INFO):
+        lambda_function.process_incident(create_valid_record())
+
+    assert "AI analysis mode: ai" in caplog.text
+    assert "Report severity: P3" in caplog.text
+    assert "Report hypotheses: 2" in caplog.text
+    assert "Validation findings: 1" in caplog.text
+    assert "Analysis error code: None" in caplog.text
+    assert SECRET_TEXT not in caplog.text
+    assert "hunter2" not in caplog.text
+
+
+def test_fallback_mode_and_error_code_are_logged(monkeypatch, analysis_on, caplog):
+    monkeypatch.setattr(
+        "responder_lambda.ai.graph.analyze_alarm",
+        lambda event, **kwargs: make_state(
+            analysis_mode="fallback", error="ANALYSIS_FAILED:NOT_CONFIGURED"
+        ),
+    )
+
+    with caplog.at_level(logging.INFO):
+        lambda_function.process_incident(create_valid_record())
+
+    assert "AI analysis mode: fallback" in caplog.text
+    assert "ANALYSIS_FAILED:NOT_CONFIGURED" in caplog.text
+
+
+def test_ignored_event_logs_a_skip_and_no_report_fields(
+    monkeypatch, analysis_on, caplog
+):
+    monkeypatch.setattr(
+        "responder_lambda.ai.graph.analyze_alarm",
+        lambda event, **kwargs: {
+            "event": event,
+            "evidence_bundle": {"ignored": True},
+            "incident_report": None,
+        },
+    )
+
+    with caplog.at_level(logging.INFO):
+        lambda_function.process_incident(create_valid_record())
+
+    assert "AI analysis skipped" in caplog.text
+    assert "Report severity" not in caplog.text
+
+
+def test_missing_report_does_not_crash_logging(monkeypatch, analysis_on, caplog):
+    monkeypatch.setattr(
+        "responder_lambda.ai.graph.analyze_alarm",
+        lambda event, **kwargs: make_state(incident_report=None),
+    )
+
+    with caplog.at_level(logging.INFO):
+        lambda_function.process_incident(create_valid_record())
+
+    assert "Report severity: None" in caplog.text
+    assert "Report hypotheses: 0" in caplog.text
+
+
+def test_evidence_collection_failure_fails_the_message(monkeypatch, analysis_on):
+    def broken(event, **kwargs):
+        raise RuntimeError("AWS unavailable")
+
+    monkeypatch.setattr("responder_lambda.ai.graph.analyze_alarm", broken)
+
+    response = lambda_function.lambda_handler(
+        {"Records": [create_valid_record("retry-me")]}, None
+    )
+
+    assert response == {"batchItemFailures": [{"itemIdentifier": "retry-me"}]}
+
+
+def test_one_failed_analysis_does_not_block_other_messages(monkeypatch, analysis_on):
+    def flaky(event, **kwargs):
+        if event["detail"]["alarmName"] == "BrokenAlarm":
+            raise RuntimeError("AWS unavailable")
+        return make_state()
+
+    monkeypatch.setattr("responder_lambda.ai.graph.analyze_alarm", flaky)
+
+    broken = json.loads(create_valid_record()["body"])
+    broken["detail"]["alarmName"] = "BrokenAlarm"
+
+    response = lambda_function.lambda_handler(
+        {
+            "Records": [
+                {"messageId": "broken", "body": json.dumps(broken)},
+                create_valid_record("fine"),
+            ]
+        },
+        None,
+    )
+
+    assert response == {"batchItemFailures": [{"itemIdentifier": "broken"}]}
+
+
+def test_missing_analysis_modules_fail_the_message_loudly(monkeypatch, analysis_on):
+    monkeypatch.setitem(sys.modules, "responder_lambda.ai.graph", None)
+
+    response = lambda_function.lambda_handler(
+        {"Records": [create_valid_record("not-packaged")]}, None
+    )
+
+    assert response == {"batchItemFailures": [{"itemIdentifier": "not-packaged"}]}

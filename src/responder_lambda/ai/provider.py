@@ -36,6 +36,12 @@ def get_chat_model(
         "model": config.model,
         "temperature": config.temperature,
         "max_completion_tokens": config.max_output_tokens,
+        # Our own loop in ai/resilience.py owns retries. Without this the OpenAI
+        # SDK would also retry underneath it and multiply the attempts and delays.
+        "max_retries": 0,
+        # Backstop only. The SDK has no useful default, so a hung request could run
+        # until Lambda stops it. The time budget sets a tighter per-call timeout.
+        "timeout": config.attempt_timeout_seconds,
     }
 
     if config.openai_api_key is not None:

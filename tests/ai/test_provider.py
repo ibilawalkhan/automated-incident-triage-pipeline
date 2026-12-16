@@ -143,3 +143,73 @@ def test_unsupported_provider_is_rejected(monkeypatch):
         assert "bedrock" in str(exc)
     else:
         raise AssertionError("Expected NotImplementedError")
+
+
+def test_sdk_retries_are_disabled_on_the_factory_call(monkeypatch):
+    """Our own retry loop owns retries, so the SDK must not add its own."""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    captured = {}
+
+    def fake_factory(**kwargs):
+        captured.update(kwargs)
+        return object()
+
+    get_chat_model(make_config(api_key=None), model_factory=fake_factory)
+
+    assert captured["max_retries"] == 0
+
+
+def test_backstop_timeout_comes_from_config(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    captured = {}
+
+    def fake_factory(**kwargs):
+        captured.update(kwargs)
+        return object()
+
+    config = AIProviderConfig(
+        openai_api_key=None,
+        attempt_timeout_seconds=22,
+    )
+
+    get_chat_model(config, model_factory=fake_factory)
+
+    assert captured["timeout"] == 22.0
+
+
+def test_real_chat_openai_receives_no_retries_and_the_timeout(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    config = AIProviderConfig(
+        openai_api_key="test-placeholder-secret",
+        attempt_timeout_seconds=12,
+    )
+
+    model = get_chat_model(config)
+
+    assert model.max_retries == 0
+    assert model.request_timeout == 12.0
+    assert model.root_client.max_retries == 0
+    assert model.root_client.timeout == 12.0
+
+
+def test_existing_factory_arguments_are_unchanged(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    captured = {}
+
+    def fake_factory(**kwargs):
+        captured.update(kwargs)
+        return object()
+
+    get_chat_model(make_config(api_key=None), model_factory=fake_factory)
+
+    assert captured == {
+        "model": "gpt-4.1-mini",
+        "temperature": 0.0,
+        "max_completion_tokens": 2000,
+        "max_retries": 0,
+        "timeout": 15.0,
+    }

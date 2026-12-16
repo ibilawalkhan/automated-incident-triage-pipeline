@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -66,3 +66,32 @@ class AIProviderConfig(BaseSettings):
         default=None,
         validation_alias="OPENAI_API_KEY",
     )
+
+    # Retry, timeout and time-budget settings used by ai/resilience.py.
+    # allow_inf_nan=False rejects "nan" and "inf" from environment variables.
+    max_attempts: int = Field(default=3, ge=1)
+
+    retry_base_delay_seconds: float = Field(default=1.0, ge=0, allow_inf_nan=False)
+
+    retry_max_delay_seconds: float = Field(default=8.0, ge=0, allow_inf_nan=False)
+
+    attempt_timeout_seconds: float = Field(default=15.0, gt=0, allow_inf_nan=False)
+
+    min_attempt_seconds: float = Field(default=1.0, gt=0, allow_inf_nan=False)
+
+    # Time always held back so the evidence-only fallback can still be built.
+    fallback_reserve_seconds: float = Field(default=5.0, ge=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def check_retry_settings_agree(self) -> "AIProviderConfig":
+        if self.min_attempt_seconds > self.attempt_timeout_seconds:
+            raise ValueError(
+                "min_attempt_seconds cannot exceed attempt_timeout_seconds"
+            )
+
+        if self.retry_max_delay_seconds < self.retry_base_delay_seconds:
+            raise ValueError(
+                "retry_max_delay_seconds cannot be below retry_base_delay_seconds"
+            )
+
+        return self

@@ -3,13 +3,18 @@ from pathlib import Path
 from typing import NotRequired, TypedDict
 from unittest.mock import Mock
 
+import httpx
+import openai
 import pytest
 from langgraph.graph import END, START, StateGraph
 
+from responder_lambda.ai.budget import TimeBudget
+from responder_lambda.ai.fallback import FALLBACK_SEVERITY
 from responder_lambda.ai.graph import (
     MAX_GRAPH_STEPS,
     analyze_alarm,
     build_graph,
+    build_retry_policy,
     route_after_collection,
 )
 from responder_lambda.ai.provider import ProviderConfigurationError
@@ -22,17 +27,27 @@ SECRET = "my-secret-password"
 
 
 class FakeStructuredRunnable:
-    def __init__(self, outcome, received_messages):
+    def __init__(self, outcome, received_messages, timeouts):
         self.outcome = outcome
         self.received_messages = received_messages
+        self.timeouts = timeouts
 
-    def invoke(self, messages):
+    def invoke(self, messages, **kwargs):
         self.received_messages.append(messages)
+        self.timeouts.append(kwargs.get("timeout"))
 
-        if isinstance(self.outcome, Exception):
-            raise self.outcome
+        # A list means "one outcome per call", so tests can script retries.
+        if isinstance(self.outcome, list):
+            outcome = self.outcome[
+                min(len(self.received_messages), len(self.outcome)) - 1
+            ]
+        else:
+            outcome = self.outcome
 
-        return self.outcome
+        if isinstance(outcome, Exception):
+            raise outcome
+
+        return outcome
 
 
 class FakeChatModel:
@@ -41,9 +56,12 @@ class FakeChatModel:
     def __init__(self, outcome):
         self.outcome = outcome
         self.received_messages = []
+        self.timeouts = []
 
     def with_structured_output(self, _schema):
-        return FakeStructuredRunnable(self.outcome, self.received_messages)
+        return FakeStructuredRunnable(
+            self.outcome, self.received_messages, self.timeouts
+        )
 
     @property
     def was_called(self) -> bool:
@@ -137,6 +155,7 @@ def test_full_workflow_produces_a_validated_report(clients, forbid_default_model
     )
 
     assert state["error"] is None
+    assert state["analysis_mode"] == "ai"
     assert state["incident_report"] == make_report("E1")
     assert state["validation_errors"] == []
     assert state["evidence_bundle"]["alarm_name"] == (
@@ -251,10 +270,10 @@ def test_two_runs_are_independent(clients, forbid_default_model):
         evidence_config=EvidenceConfig(),
     )
 
-    assert first["incident_report"] is not None
+    assert first["analysis_mode"] == "ai"
     assert first["error"] is None
-    assert second["incident_report"] is None
-    assert second["error"] == "ANALYSIS_FAILED:RuntimeError"
+    assert second["analysis_mode"] == "fallback"
+    assert second["error"] == "ANALYSIS_FAILED:PERMANENT:RuntimeError"
 
 
 # --- Recovery events ---------------------------------------------------------
@@ -277,6 +296,7 @@ def test_recovery_event_ends_early_without_calling_aws_or_the_model(
 
     assert state["evidence_bundle"]["ignored"] is True
     assert state["incident_report"] is None
+    assert "analysis_mode" not in state
     assert not model.was_called
     cloudwatch.describe_alarms.assert_not_called()
     logs.filter_log_events.assert_not_called()
@@ -326,26 +346,97 @@ def test_default_model_is_created_once_for_a_real_incident(monkeypatch, clients)
     assert model.was_called
 
 
-def test_missing_api_key_surfaces_for_a_real_incident(monkeypatch, clients):
-    def no_key(_config):
-        raise ProviderConfigurationError("OPENAI_API_KEY is required")
+def test_missing_api_key_gives_a_fallback_for_a_real_incident(monkeypatch, clients):
+    """Uses the real get_chat_model: no key in the environment, no model given."""
 
-    monkeypatch.setattr("responder_lambda.ai.graph.get_chat_model", no_key)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     cloudwatch, logs = clients
 
-    with pytest.raises(ProviderConfigurationError):
-        analyze_alarm(
-            load_event(),
-            cloudwatch_client=cloudwatch,
-            logs_client=logs,
-            evidence_config=EvidenceConfig(),
-        )
+    state = analyze_alarm(
+        load_event(),
+        cloudwatch_client=cloudwatch,
+        logs_client=logs,
+        evidence_config=EvidenceConfig(),
+    )
+
+    assert state["analysis_mode"] == "fallback"
+    assert state["error"] == "ANALYSIS_FAILED:NOT_CONFIGURED"
+    assert state["incident_report"].severity == FALLBACK_SEVERITY
+    assert state["evidence_bundle"]["ignored"] is False
+
+
+def test_missing_key_fallback_still_lists_the_collected_evidence(monkeypatch, clients):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    cloudwatch, logs = clients
+
+    state = analyze_alarm(
+        load_event(),
+        cloudwatch_client=cloudwatch,
+        logs_client=logs,
+        evidence_config=EvidenceConfig(),
+    )
+
+    assert "E1" in state["incident_report"].next_steps[0].action
+
+
+def test_invalid_settings_give_a_fallback_and_never_call_the_model(
+    monkeypatch, clients, forbid_default_model
+):
+    monkeypatch.setenv("AI_MAX_ATTEMPTS", "0")
+    cloudwatch, logs = clients
+    model = FakeChatModel(make_report("E1"))
+
+    state = analyze_alarm(
+        load_event(),
+        model=model,
+        cloudwatch_client=cloudwatch,
+        logs_client=logs,
+        evidence_config=EvidenceConfig(),
+    )
+
+    assert state["analysis_mode"] == "fallback"
+    assert state["error"] == "ANALYSIS_FAILED:CONFIG_INVALID:ValidationError"
+    assert not model.was_called
+
+
+def test_unimplemented_provider_gives_a_fallback(monkeypatch, clients):
+    monkeypatch.setenv("AI_PROVIDER", "bedrock")
+    cloudwatch, logs = clients
+
+    state = analyze_alarm(
+        load_event(),
+        cloudwatch_client=cloudwatch,
+        logs_client=logs,
+        evidence_config=EvidenceConfig(),
+    )
+
+    assert state["analysis_mode"] == "fallback"
+    assert state["error"] == "ANALYSIS_FAILED:CONFIG_INVALID:NotImplementedError"
+
+
+def test_setup_failure_text_never_reaches_state(monkeypatch, clients):
+    def broken(_config):
+        raise RuntimeError(f"echoed {SECRET}")
+
+    monkeypatch.setattr("responder_lambda.ai.graph.get_chat_model", broken)
+    cloudwatch, logs = clients
+
+    state = analyze_alarm(
+        load_event(),
+        cloudwatch_client=cloudwatch,
+        logs_client=logs,
+        evidence_config=EvidenceConfig(),
+    )
+
+    assert state["error"] == "ANALYSIS_FAILED:CONFIG_INVALID:RuntimeError"
+    assert SECRET not in str(state["incident_report"])
+    assert SECRET not in str(state["error"])
 
 
 # --- Failure handling --------------------------------------------------------
 
 
-def test_analysis_failure_is_reported_in_state(clients, forbid_default_model):
+def test_analysis_failure_gives_a_fallback_report(clients, forbid_default_model):
     cloudwatch, logs = clients
 
     state = analyze_alarm(
@@ -356,24 +447,227 @@ def test_analysis_failure_is_reported_in_state(clients, forbid_default_model):
         evidence_config=EvidenceConfig(),
     )
 
-    assert state["incident_report"] is None
-    assert state["error"] == "ANALYSIS_FAILED:RuntimeError"
+    assert state["analysis_mode"] == "fallback"
+    assert state["error"] == "ANALYSIS_FAILED:PERMANENT:RuntimeError"
+    assert state["incident_report"].severity == FALLBACK_SEVERITY
+    assert state["incident_report"].hypotheses == []
     assert SECRET not in str(state["error"])
 
 
-def test_invalid_model_output_is_reported_in_state(clients, forbid_default_model):
+def test_fallback_report_leaks_no_log_text_or_alarm_name(clients, forbid_default_model):
     cloudwatch, logs = clients
 
     state = analyze_alarm(
         load_event(),
-        model=FakeChatModel({"severity": "P9"}),
+        model=FakeChatModel(RuntimeError("down")),
         cloudwatch_client=cloudwatch,
         logs_client=logs,
         evidence_config=EvidenceConfig(),
     )
 
-    assert state["incident_report"] is None
-    assert state["error"] == "ANALYSIS_FAILED:ValidationError"
+    dumped = state["incident_report"].model_dump_json()
+
+    assert SECRET not in dumped
+    assert "Simulated Lambda failure" not in dumped
+    assert "incident-triage-lambda-error-alarm" not in dumped
+
+
+def test_invalid_model_output_is_repaired_once_then_falls_back(
+    clients, forbid_default_model
+):
+    cloudwatch, logs = clients
+    model = FakeChatModel({"severity": "P9"})
+
+    state = analyze_alarm(
+        load_event(),
+        model=model,
+        cloudwatch_client=cloudwatch,
+        logs_client=logs,
+        evidence_config=EvidenceConfig(),
+    )
+
+    assert state["analysis_mode"] == "fallback"
+    assert state["error"] == "ANALYSIS_FAILED:INVALID_OUTPUT"
+    assert len(model.received_messages) == 2
+
+
+def test_invalid_output_then_a_valid_repair_is_an_ai_report(
+    clients, forbid_default_model
+):
+    cloudwatch, logs = clients
+    model = FakeChatModel([{"severity": "P9"}, make_report("E1")])
+
+    state = analyze_alarm(
+        load_event(),
+        model=model,
+        cloudwatch_client=cloudwatch,
+        logs_client=logs,
+        evidence_config=EvidenceConfig(),
+    )
+
+    assert state["analysis_mode"] == "ai"
+    assert state["incident_report"] == make_report("E1")
+
+
+def test_validation_failure_gives_a_fallback_report(
+    monkeypatch, clients, forbid_default_model
+):
+    def broken_validator(*_args, **_kwargs):
+        raise RuntimeError(f"internal {SECRET}")
+
+    monkeypatch.setattr("responder_lambda.ai.nodes.validate_report", broken_validator)
+    cloudwatch, logs = clients
+
+    state = analyze_alarm(
+        load_event(),
+        model=FakeChatModel(make_report("E1")),
+        cloudwatch_client=cloudwatch,
+        logs_client=logs,
+        evidence_config=EvidenceConfig(),
+    )
+
+    assert state["analysis_mode"] == "fallback"
+    assert state["error"] == "VALIDATION_FAILED:RuntimeError"
+    assert state["incident_report"].severity == FALLBACK_SEVERITY
+    assert SECRET not in str(state["incident_report"])
+
+
+# --- Retries, settings and the time budget through the whole graph -----------
+
+
+def rate_limited():
+    response = httpx.Response(429, request=httpx.Request("POST", "https://x.test"))
+    return openai.RateLimitError("slow down", response=response, body=None)
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+class FakeContext:
+    def __init__(self, millis):
+        self.millis = millis
+
+    def get_remaining_time_in_millis(self):
+        return self.millis
+
+
+def run_with(clients, model, **kwargs):
+    cloudwatch, logs = clients
+
+    return analyze_alarm(
+        load_event(),
+        model=model,
+        cloudwatch_client=cloudwatch,
+        logs_client=logs,
+        evidence_config=EvidenceConfig(),
+        **kwargs,
+    )
+
+
+def test_transient_errors_are_retried_through_the_graph(clients, forbid_default_model):
+    model = FakeChatModel([rate_limited(), make_report("E1")])
+    sleeps = []
+
+    state = run_with(clients, model, sleep=sleeps.append, jitter=lambda: 1.0)
+
+    assert state["analysis_mode"] == "ai"
+    assert sleeps == [1.0]
+    assert len(model.received_messages) == 2
+
+
+def test_settings_from_the_environment_reach_the_retry_loop(
+    monkeypatch, clients, forbid_default_model
+):
+    monkeypatch.setenv("AI_MAX_ATTEMPTS", "2")
+    monkeypatch.setenv("AI_ATTEMPT_TIMEOUT_SECONDS", "9")
+    model = FakeChatModel([rate_limited()])
+
+    state = run_with(clients, model, sleep=lambda _seconds: None)
+
+    assert len(model.received_messages) == 2
+    assert model.timeouts == [9.0, 9.0]
+    assert state["error"] == "ANALYSIS_FAILED:RETRIES_EXHAUSTED:RateLimitError"
+    assert state["analysis_mode"] == "fallback"
+
+
+def test_lambda_context_time_limits_the_attempt_timeout(clients, forbid_default_model):
+    model = FakeChatModel(make_report("E1"))
+
+    # 12 s left, minus the default 5 s fallback reserve.
+    run_with(clients, model, context=FakeContext(12_000))
+
+    assert model.timeouts == [pytest.approx(7.0, abs=0.5)]
+
+
+def test_context_with_no_usable_time_falls_back_without_a_model_call(
+    clients, forbid_default_model
+):
+    model = FakeChatModel(make_report("E1"))
+
+    state = run_with(clients, model, context=FakeContext(4_000))  # under the reserve
+
+    assert not model.was_called
+    assert state["analysis_mode"] == "fallback"
+    assert state["error"] == "ANALYSIS_FAILED:OUT_OF_TIME:UNKNOWN"
+
+
+def test_reserve_comes_from_settings(monkeypatch, clients, forbid_default_model):
+    monkeypatch.setenv("AI_FALLBACK_RESERVE_SECONDS", "2")
+    model = FakeChatModel(make_report("E1"))
+
+    run_with(clients, model, context=FakeContext(12_000))
+
+    assert model.timeouts == [pytest.approx(10.0, abs=0.5)]
+
+
+def test_explicit_budget_wins_over_the_context(clients, forbid_default_model):
+    model = FakeChatModel(make_report("E1"))
+    budget = TimeBudget.from_remaining_seconds(8, reserve_seconds=1, clock=FakeClock())
+
+    run_with(clients, model, context=FakeContext(60_000), budget=budget)
+
+    assert model.timeouts == [7.0]
+
+
+def test_no_context_means_no_time_limit(clients, forbid_default_model):
+    model = FakeChatModel(make_report("E1"))
+
+    run_with(clients, model)
+
+    assert model.timeouts == [15.0]
+
+
+def test_bad_context_gives_a_fallback(clients, forbid_default_model):
+    model = FakeChatModel(make_report("E1"))
+
+    state = run_with(clients, model, context=object())
+
+    assert state["analysis_mode"] == "fallback"
+    assert state["error"] == "ANALYSIS_FAILED:CONFIG_INVALID:TypeError"
+    assert not model.was_called
+
+
+def test_build_retry_policy_maps_every_setting():
+    policy = build_retry_policy(
+        AIProviderConfig(
+            max_attempts=4,
+            retry_base_delay_seconds=0.5,
+            retry_max_delay_seconds=6,
+            attempt_timeout_seconds=11,
+            min_attempt_seconds=2,
+        )
+    )
+
+    assert policy.max_attempts == 4
+    assert policy.base_delay_seconds == 0.5
+    assert policy.max_delay_seconds == 6
+    assert policy.attempt_timeout_seconds == 11
+    assert policy.min_attempt_seconds == 2
 
 
 def test_evidence_collection_failure_propagates(clients, forbid_default_model):
@@ -430,6 +724,7 @@ def test_graph_structure():
         "collect_evidence",
         "analyze",
         "validate",
+        "finalize",
         "__end__",
     }
     assert {(edge.source, edge.target) for edge in graph.edges} == {
@@ -437,7 +732,8 @@ def test_graph_structure():
         ("collect_evidence", "analyze"),
         ("collect_evidence", "__end__"),
         ("analyze", "validate"),
-        ("validate", "__end__"),
+        ("validate", "finalize"),
+        ("finalize", "__end__"),
     }
 
 

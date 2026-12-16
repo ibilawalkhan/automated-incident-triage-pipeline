@@ -1,11 +1,17 @@
 import json
 import logging
+import random
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from responder_lambda.ai.budget import TimeBudget
+from responder_lambda.ai.fallback import build_fallback_report
+from responder_lambda.ai.resilience import RetryPolicy, call_with_resilience
 from responder_lambda.ai.schemas import IncidentReport
 from responder_lambda.ai.state import IncidentAnalysisState
 from responder_lambda.ai.validation import validate_report
@@ -22,6 +28,13 @@ PROMPT_PATH = (
 
 EVIDENCE_BEGIN = "<<<EVIDENCE_BEGIN>>>"
 EVIDENCE_END = "<<<EVIDENCE_END>>>"
+
+# Fixed text added on the one repair attempt. It deliberately contains nothing
+# from the failed reply or the validation error, which could echo log content.
+REPAIR_NOTE = (
+    "Your previous reply did not match the required report structure. "
+    "Reply again with only the required structure. The evidence is unchanged."
+)
 
 
 def collect_evidence_node(
@@ -117,8 +130,16 @@ def analyze_node(
     state: IncidentAnalysisState,
     *,
     model: BaseChatModel,
+    policy: RetryPolicy | None = None,
+    budget: TimeBudget | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    jitter: Callable[[], float] = random.random,
 ) -> dict:
     """Ask the model for a structured incident report.
+
+    Calls go through call_with_resilience: transient errors are retried with
+    backoff, invalid output gets one repair attempt, and nothing starts if it
+    would eat the time reserved for the fallback report.
 
     This node does not validate evidence citations; the validate node does.
     Failures are recorded as a safe error code and never as raw exception
@@ -136,14 +157,9 @@ def analyze_node(
             HumanMessage(content=build_evidence_message(evidence_bundle)),
         ]
 
-        structured_model = model.with_structured_output(IncidentReport)
-
-        # model_validate enforces our schema regardless of provider.
-        report = IncidentReport.model_validate(structured_model.invoke(messages))
-
-    # Deliberate failure boundary: any provider failure becomes a safe error
-    # code. logger.exception is avoided because tracebacks and messages can
-    # contain incident log content.
+    # Deliberate failure boundary: any failure becomes a safe error code.
+    # logger.exception is avoided because tracebacks and messages can contain
+    # incident log content.
     except Exception as error:  # noqa: BLE001
         error_type = type(error).__name__
         logger.error("AI analysis failed: %s", error_type)
@@ -153,7 +169,44 @@ def analyze_node(
             "error": f"ANALYSIS_FAILED:{error_type}",
         }
 
-    logger.info("AI analysis completed with %d hypotheses.", len(report.hypotheses))
+    def ask_model(*, timeout: float, repair: bool) -> IncidentReport:
+        sent = [*messages, HumanMessage(content=REPAIR_NOTE)] if repair else messages
+        structured_model = model.with_structured_output(IncidentReport)
+
+        # The timeout must go to invoke(). Binding it to the model before
+        # with_structured_output() is silently ignored (checked against a real
+        # ChatOpenAI). model_validate enforces our schema regardless of provider.
+        return IncidentReport.model_validate(
+            structured_model.invoke(sent, timeout=timeout)
+        )
+
+    outcome = call_with_resilience(
+        ask_model,
+        policy=policy or RetryPolicy(),
+        budget=budget or TimeBudget.unbounded(),
+        sleep=sleep,
+        jitter=jitter,
+    )
+
+    if not outcome.ok:
+        logger.error(
+            "AI analysis failed after %d attempts: %s",
+            outcome.attempts,
+            outcome.failure,
+        )
+
+        return {
+            "incident_report": None,
+            "error": f"ANALYSIS_FAILED:{outcome.failure}",
+        }
+
+    report = outcome.value
+
+    logger.info(
+        "AI analysis completed in %d attempts with %d hypotheses.",
+        outcome.attempts,
+        len(report.hypotheses),
+    )
 
     return {
         "incident_report": report,
@@ -194,4 +247,30 @@ def validate_node(state: IncidentAnalysisState) -> dict:
     return {
         "incident_report": checked_report,
         "validation_errors": [*state.get("validation_errors", []), *findings],
+    }
+
+
+def finalize_node(state: IncidentAnalysisState) -> dict:
+    """Decide whether the report is AI-made or an evidence-only fallback.
+
+    If analysis or validation failed for any reason, the incident still gets a
+    report built only from the collected evidence. Recovery events that were
+    ignored never reach a report.
+    """
+
+    evidence_bundle = state.get("evidence_bundle")
+
+    if isinstance(evidence_bundle, dict) and evidence_bundle.get("ignored"):
+        return {}
+
+    error = state.get("error")
+
+    if state.get("incident_report") is not None and not error:
+        return {"analysis_mode": "ai"}
+
+    logger.warning("Using the evidence-only fallback report: %s", error or "UNKNOWN")
+
+    return {
+        "incident_report": build_fallback_report(evidence_bundle, error),
+        "analysis_mode": "fallback",
     }

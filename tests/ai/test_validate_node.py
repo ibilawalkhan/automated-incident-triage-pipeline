@@ -13,7 +13,7 @@ class FakeStructuredRunnable:
     def __init__(self, outcome):
         self.outcome = outcome
 
-    def invoke(self, _messages):
+    def invoke(self, _messages, **_kwargs):
         if isinstance(self.outcome, Exception):
             raise self.outcome
 
@@ -256,7 +256,7 @@ def test_pipeline_does_not_mask_an_analysis_failure(bundle):
     state = run_pipeline(bundle, RuntimeError("provider down"))
 
     assert state["incident_report"] is None
-    assert state["error"] == "ANALYSIS_FAILED:RuntimeError"
+    assert state["error"] == "ANALYSIS_FAILED:PERMANENT:RuntimeError"
     assert "validation_errors" not in state
 
 

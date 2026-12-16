@@ -421,6 +421,14 @@ The application must validate evidence references independently of the LLM.
 
 Hypotheses containing nonexistent evidence IDs must be rejected or removed according to the validation policy.
 
+Implemented policy (ai/validation.py, mock tested):
+
+Citations to evidence IDs that do not exist are removed.
+A hypothesis left with no valid citation, or one that cited nothing, is dropped.
+The report's evidence_limited flag is forced to true if anything was removed, the evidence bundle is itself limited, or no hypothesis remains. It is never lowered.
+Findings are fixed codes with a hypothesis position, for example HYPOTHESIS_2_REMOVED. Model-supplied evidence ID text is never copied into findings or logs.
+Not covered: the free-text summary is not checked against removed hypotheses, and severity is not validated.
+
 FR11 — AI Failure Fallback
 
 If AI analysis fails, the system must still produce an evidence-only fallback report.
@@ -564,6 +572,13 @@ Avoid unnecessary chains and prebuilt agents.
 Keep AWS interactions isolated from graph logic.
 Keep workflow state explicitly typed.
 Keep the workflow testable without live AWS access.
+Implemented workflow (ai/graph.py, mock tested)
+
+collect_evidence ends the run early when the event is not an ALARM transition. That path makes no AWS call and no model call, and needs no API key. Otherwise the flow is analyze, then validate.
+Dependencies are injected through build_graph and bound with closures, not functools.partial, because LangGraph treats a node parameter named config as its own run configuration.
+Every run sets a recursion limit of 10 steps.
+Evidence collection errors propagate to the caller so SQS can retry. Analysis and validation failures are returned as error codes in the final state.
+
 Future workflow enhancements
 
 After the initial workflow is stable, introduce:
@@ -965,7 +980,7 @@ Development environment
 
 Current project structure
 
-Last reviewed: 2026-12-11, against the repository contents.
+Last reviewed: 2026-12-16, against the repository contents.
 
 ```text
 incident-copilot/
@@ -988,7 +1003,9 @@ incident-copilot/
 │       │   ├── schemas.py
 │       │   ├── provider.py
 │       │   ├── state.py
-│       │   └── nodes.py          (collect_evidence_node only)
+│       │   ├── nodes.py          (collect, analyze and validate nodes)
+│       │   ├── validation.py     (evidence citation validation)
+│       │   └── graph.py          (LangGraph assembly and analyze_alarm)
 │       ├── evidence/
 │       │   ├── __init__.py
 │       │   ├── collector.py
@@ -1002,7 +1019,11 @@ incident-copilot/
 │   ├── ai/
 │   │   ├── test_incident_schemas.py
 │   │   ├── test_provider.py
-│   │   └── test_nodes.py
+│   │   ├── test_nodes.py             (collect_evidence_node)
+│   │   ├── test_analyze_node.py
+│   │   ├── test_validation.py
+│   │   ├── test_validate_node.py
+│   │   └── test_graph.py
 │   ├── print_evidence.py         (manual helper script, not a test)
 │   ├── test_chaos_lambda.py
 │   ├── test_responder_lambda.py
@@ -1082,7 +1103,7 @@ No request timeout or retry settings are applied to the model client.
 Only OpenAI is implemented. The bedrock and anthropic provider values are accepted by configuration but raise NotImplementedError.
 Phase 5 — LangGraph Incident Analysis
 
-Status: In progress
+Status: Implemented and mock tested (not wired into the deployed Lambda; not tested against the live OpenAI API)
 
 Workflow state.
 Evidence collection node.
@@ -1092,8 +1113,20 @@ Structured model output.
 Evidence citation validation.
 analyze_alarm(event) application entry point.
 
-Implemented and mock tested: IncidentAnalysisState (ai/state.py) and collect_evidence_node (ai/nodes.py).
-Not started: analyze node, validate node, graph assembly and analyze_alarm(event).
+Implemented and mock tested:
+
+IncidentAnalysisState (ai/state.py).
+collect_evidence_node, analyze_node and validate_node (ai/nodes.py).
+Evidence citation validation (ai/validation.py).
+Graph assembly and analyze_alarm(event) (ai/graph.py).
+
+Not yet done in this phase:
+
+The deployed Lambda does not call analyze_alarm. lambda_function.py still only validates and logs.
+The deployment package does not include the evidence and AI modules, the prompt file or third-party packages.
+No live OpenAI call has been made, so acceptance of the strict structured-output schema is unverified.
+The free-text summary is not checked against hypotheses that validation removed.
+Severity is not validated.
 Phase 6 — Reliability and Fallback
 
 Status: Planned
@@ -1172,15 +1205,20 @@ Human approval must never be confused with automatic AWS remediation.
 
 19.1 Known gaps
 
-Last reviewed: 2026-12-11. These findings come from reading the code and running
-the offline test suite locally. No live AWS checks were performed.
+Last reviewed: 2026-12-16. These findings come from reading the code and running
+the offline test suite locally. No live AWS or OpenAI checks were performed.
 
 Packaging: CI zips only src/responder_lambda/lambda_function.py, and the ZIP validation
 asserts that this is the only file. The evidence and AI modules and all third-party
-packages are therefore not deployed. The ZIP, Lambda layer or container image decision
-is open, and the 250 MB unzipped limit applies.
+packages are therefore not deployed. The prompt file prompts/analyze_v1.md is read
+from disk at run time, so it must be packaged too. The ZIP, Lambda layer or
+container image decision is open, and the 250 MB unzipped limit applies.
 Dependencies: requirements.txt is unpinned except for pydantic. pytest is listed with
-runtime dependencies, and ruff and pip-audit are installed ad hoc in CI.
+runtime dependencies, and ruff and pip-audit are installed ad hoc in CI. langgraph
+and langchain-openai are unpinned. A test pins the one langgraph behaviour the nodes
+rely on (an empty update is accepted), but other behaviour can still change on
+upgrade. The langchain meta-package is listed but nothing imports it. The code uses
+langchain_core (installed transitively), langchain_openai and langgraph.
 Evidence collection: no pagination is implemented. Log retrieval returns the oldest
 events in the window rather than those nearest the breach. A single log line larger
 than the evidence size limit can remove all log evidence. state_reason is not passed
@@ -1190,6 +1228,13 @@ must also review the SQS visibility timeout, currently 180 seconds.
 Dead-letter queue: EventBridge and SQS consumer failures share one DLQ (see section 5).
 Open design decisions: whether severity is rule-based or model-suggested, the
 idempotency key for an incident, and how concurrent LLM calls are limited.
+Test imports: tests/test_evidence_collector.py puts src/responder_lambda on sys.path
+and imports config and evidence.collector as top-level modules, while the rest of
+the project imports responder_lambda.*. The same code can be loaded under two names.
+Redaction: redact_text drops the opening quote of a quoted secret, so
+password="x" becomes password=[REDACTED]". Nothing leaks, but the output is untidy. It does not
+cover email addresses, account IDs or credentials inside URLs.
+Code tidy-up: collect_evidence_node has two identical return branches.
 Documentation: README.md is UTF-16 encoded and still describes Amazon Bedrock as the
 AI provider.
 

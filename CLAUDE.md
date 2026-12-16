@@ -176,9 +176,9 @@ Do not introduce another file until the current file has been tested and reviewe
 
 11. Current Project Milestone
 
-Current milestone: Phase 5 — LangGraph Incident Analysis (in progress).
+Current milestone: Phase 5 — LangGraph Incident Analysis is implemented and mock tested. The next milestone is to be agreed.
 
-Phase 4 — AI Provider Gateway (Step 23.2.2) is complete.
+Phases 4 and 5 have been tested only with fake models and mocked AWS clients. Nothing has been tested against the live OpenAI API, and none of it is deployed.
 
 Completed (statuses use the vocabulary in PROJECT_REQUIREMENTS.md section 23):
 
@@ -186,21 +186,28 @@ AWS event-driven incident pipeline.
 GitHub Actions CI/CD.
 Evidence collection, condensation and redaction (mock tested).
 Pydantic incident report schemas (unit tested).
-AI Provider Gateway: src/responder_lambda/ai/provider.py (mock tested; not tested against the live OpenAI API).
-Workflow state and collect_evidence_node: ai/state.py and ai/nodes.py (mock tested).
+AI Provider Gateway: ai/provider.py (mock tested).
+Workflow state and nodes: ai/state.py and ai/nodes.py, with collect, analyze and validate nodes (mock tested).
+Evidence citation validation: ai/validation.py (mock tested).
+Graph assembly and analyze_alarm(event): ai/graph.py (mock tested).
 pytest.ini sets pythonpath so tests run without a PYTHONPATH environment variable.
 
-Not yet done: analyze node, validate node, graph assembly, analyze_alarm(event).
+Not yet done:
 
-Known gaps are recorded in PROJECT_REQUIREMENTS.md section 19.1. The most important is that the deployed Lambda package contains only lambda_function.py.
+The deployed Responder Lambda does not call analyze_alarm. lambda_function.py still only validates and logs.
+The deployment package contains only lambda_function.py, so the evidence and AI modules, the prompt file and third-party packages are not deployed.
+Phase 6 reliability and fallback: missing API key handling, retries, timeouts and the evidence-only fallback.
+
+Known gaps are recorded in PROJECT_REQUIREMENTS.md section 19.1.
 
 Immediate development task: to be agreed before any code is written.
 
 Candidates:
 
-The analyze node (uses get_chat_model and prompts/analyze_v1.md, tested with a fake model).
-The validate node (evidence ID citation validation).
-A packaging design decision for deploying the evidence and AI modules.
+A packaging design decision for deploying the evidence and AI modules, the prompt file and dependencies. It touches CI/CD and needs explicit approval.
+Phase 6: evidence-only fallback and AI failure handling.
+Wiring analyze_alarm into the Responder Lambda, which depends on the packaging decision.
+Dependency cleanup: pinned versions and separate development requirements.
 
 Do not implement the next file until we have reviewed the existing files it depends on and I have approved the plan.
 

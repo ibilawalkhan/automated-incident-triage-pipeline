@@ -176,9 +176,9 @@ Do not introduce another file until the current file has been tested and reviewe
 
 11. Current Project Milestone
 
-Current milestone: Phase 5 — LangGraph Incident Analysis is implemented and mock tested. The next milestone is to be agreed.
+Current milestone: Phases 5 to 9 are implemented and mock tested. The next milestone is packaging and infrastructure, which needs explicit approval for every AWS or CI/CD change.
 
-Phases 4 and 5 have been tested only with fake models and mocked AWS clients. Nothing has been tested against the live OpenAI API, and none of it is deployed.
+Everything in Phases 4 to 9 has been tested only with fake models, mocked AWS clients and mocked HTTP. Nothing has been tested against the live OpenAI, LangSmith, Slack, Jira or Secrets Manager services, and none of it is deployed. The Lambda switches INCIDENT_AI_ANALYSIS, INCIDENT_DELIVERY and INCIDENT_TRACING are off by default.
 
 Completed (statuses use the vocabulary in PROJECT_REQUIREMENTS.md section 23):
 
@@ -186,28 +186,33 @@ AWS event-driven incident pipeline.
 GitHub Actions CI/CD.
 Evidence collection, condensation and redaction (mock tested).
 Pydantic incident report schemas (unit tested).
-AI Provider Gateway: ai/provider.py (mock tested).
-Workflow state and nodes: ai/state.py and ai/nodes.py, with collect, analyze and validate nodes (mock tested).
-Evidence citation validation: ai/validation.py (mock tested).
-Graph assembly and analyze_alarm(event): ai/graph.py (mock tested).
+AI Provider Gateway and LangGraph incident analysis (mock tested).
+Phase 6 reliability: error classification, bounded retries, one repair attempt, time budget and the evidence-only fallback (mock tested).
+Phase 7: safe LangSmith tracing and the offline golden evaluation with eight snapshots (mock tested).
+Phase 8: Slack, Jira and Secrets Manager integration in src/responder_lambda/integrations (mock tested).
+Phase 9 (partly): incident key, delivery store interface and an in-memory fake (mock tested).
+Dependencies pinned in requirements.txt, with development tools in requirements-dev.txt. CI installs requirements-dev.txt and ignores four documented orjson advisories.
 pytest.ini sets pythonpath so tests run without a PYTHONPATH environment variable.
 
 Not yet done:
 
-The deployed Responder Lambda does not call analyze_alarm. lambda_function.py still only validates and logs.
-The deployment package contains only lambda_function.py, so the evidence and AI modules, the prompt file and third-party packages are not deployed.
-Phase 6 reliability and fallback: missing API key handling, retries, timeouts and the evidence-only fallback.
+The deployment package contains only lambda_function.py, so the evidence, AI and integration modules, the prompt file and third-party packages are not deployed.
+No persistent delivery store (planned: DynamoDB), so an SQS retry can still duplicate a Slack message.
+No Secrets Manager secret or IAM permission exists. The Lambda timeout (30 seconds) and the SQS visibility timeout (180 seconds) need review.
+Live opt-in testing of OpenAI, LangSmith, Slack and Jira. The Jira create-issue body is unverified.
+DLQ recovery procedures, monitoring and operational documentation.
+AWS CDK migration (Phase 10) and portfolio documentation (Phase 11).
 
 Known gaps are recorded in PROJECT_REQUIREMENTS.md section 19.1.
 
 Immediate development task: to be agreed before any code is written.
 
-Candidates:
+Candidates, in the agreed order:
 
-A packaging design decision for deploying the evidence and AI modules, the prompt file and dependencies. It touches CI/CD and needs explicit approval.
-Phase 6: evidence-only fallback and AI failure handling.
-Wiring analyze_alarm into the Responder Lambda, which depends on the packaging decision.
-Dependency cleanup: pinned versions and separate development requirements.
+CI/CD packaging update for the evidence, AI and integration modules, the prompt file and dependencies. It touches CI/CD and needs explicit approval.
+AWS infrastructure, each step needing explicit approval: Secrets Manager secret and IAM permission, DynamoDB delivery store, Lambda and SQS timeouts, DLQ review.
+Phase 10: AWS CDK, after explaining the migration implications.
+Live opt-in testing, with the cost shown first and the key kept in the user's own environment.
 
 Do not implement the next file until we have reviewed the existing files it depends on and I have approved the plan.
 

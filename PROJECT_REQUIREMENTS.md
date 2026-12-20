@@ -662,6 +662,11 @@ Duplicate Jira ticket creation.
 
 Idempotency must be implemented before external integrations are considered production-ready.
 
+Current state: the incident key (a short hash of region, alarm name and alarm timestamp),
+the delivery store interface and an in-memory fake are implemented and mock tested. Jira
+tickets also carry an incident label that is searched before a ticket is created. A
+persistent store is not implemented, so the requirement is not yet met in production.
+
 Monitoring the monitoring system
 
 Monitor:
@@ -747,6 +752,10 @@ Token counts.
 Latency.
 Evidence bundle size.
 Workflow outcome.
+
+Currently captured: alarm name, provider, model, prompt version, outcome, severity,
+evidence item count, evidence size and validation findings. Token counts, latency and a
+trace link are not captured yet. Inputs and outputs are hidden from traces.
 CloudWatch observability
 
 Application logs should use structured logging.
@@ -771,17 +780,23 @@ This is an important part of the project because model output must be tested sys
 
 Initial incident snapshots
 
-Create five initial snapshots:
+Eight snapshots exist in tests/evals/golden:
 
 Exception.
 Timeout.
 Throttling.
 Slow dependency.
 Ambiguous incident.
+Prompt injection.
+Invented evidence.
+Provider failure.
 
 Each snapshot should contain representative evidence.
 
 The evaluation system must run entirely locally using saved snapshots and a fake provider.
+
+A fake provider proves the pipeline and the metrics, not model quality. Measuring a real
+model needs an opt-in live run with the key in the developer's own environment.
 
 Future golden dataset
 
@@ -832,7 +847,7 @@ Severity indicators.
 Root-cause hypotheses.
 Supporting evidence.
 Recommended actions.
-Links to relevant incident traces.
+Links to relevant incident traces (not implemented yet: the trace link is not captured).
 
 Future enhancement:
 
@@ -852,9 +867,10 @@ Incident summary.
 Probable causes.
 Evidence references.
 Recommended actions.
-LangSmith trace link.
+LangSmith trace link (not implemented yet).
 
-Duplicate ticket protection is mandatory.
+Duplicate ticket protection is mandatory. It is implemented with an incident label search
+and mock tested. See section 10 for the remaining persistent-store work.
 
 External API failures must be handled without losing the original incident report.
 
@@ -865,7 +881,8 @@ The existing GitHub Actions implementation must be preserved and gradually exten
 Existing CI capabilities
 Python unit tests.
 Ruff checks.
-Dependency vulnerability scanning using pip-audit.
+Dependency vulnerability scanning using pip-audit. Four orjson advisories are ignored with a documented reason (see 19.1).
+Pinned runtime and development dependencies (requirements.txt and requirements-dev.txt).
 Python syntax validation.
 Lambda packaging and ZIP validation.
 CI artifact upload and reuse during deployment.
@@ -980,7 +997,7 @@ Development environment
 
 Current project structure
 
-Last reviewed: 2026-12-16, against the repository contents.
+Last reviewed: 2026-12-20, against the repository contents.
 
 ```text
 incident-copilot/
@@ -995,35 +1012,41 @@ incident-copilot/
 │   ├── chaos_lambda/
 │   │   └── lambda_function.py
 │   └── responder_lambda/
-│       ├── lambda_function.py    (deployed handler: validates and logs only)
+│       ├── lambda_function.py    (deployed handler; AI analysis and delivery are off by default)
 │       ├── handler.py            (empty placeholder)
 │       ├── config.py
 │       ├── ai/
-│       │   ├── __init__.py
-│       │   ├── schemas.py
-│       │   ├── provider.py
+│       │   ├── schemas.py        (incident report models)
+│       │   ├── provider.py       (provider gateway)
 │       │   ├── state.py
-│       │   ├── nodes.py          (collect, analyze and validate nodes)
+│       │   ├── nodes.py          (collect, analyze, validate and finalize nodes)
 │       │   ├── validation.py     (evidence citation validation)
-│       │   └── graph.py          (LangGraph assembly and analyze_alarm)
+│       │   ├── graph.py          (LangGraph assembly and analyze_alarm)
+│       │   ├── errors.py         (error classification)
+│       │   ├── resilience.py     (bounded retries and the repair attempt)
+│       │   ├── budget.py         (Lambda time budget)
+│       │   ├── fallback.py       (evidence-only fallback report)
+│       │   └── trace.py          (safe LangSmith tracing)
 │       ├── evidence/
-│       │   ├── __init__.py
 │       │   ├── collector.py
 │       │   ├── condenser.py
 │       │   └── redactor.py
+│       ├── integrations/
+│       │   ├── common/           (errors, sanitize, http helpers)
+│       │   ├── slack/            (message builder and webhook client)
+│       │   ├── jira/             (ticket builder and client with duplicate protection)
+│       │   ├── context.py        (incident context and incident key)
+│       │   ├── secrets.py        (Secrets Manager loader with a short cache)
+│       │   ├── idempotency.py    (delivery store interface and in-memory fake)
+│       │   └── delivery.py       (sends the report to Slack and Jira)
 │       └── prompts/
 │           └── analyze_v1.md
 ├── tests/
 │   ├── fixtures/
 │   │   └── cloudwatch_alarm.json
-│   ├── ai/
-│   │   ├── test_incident_schemas.py
-│   │   ├── test_provider.py
-│   │   ├── test_nodes.py             (collect_evidence_node)
-│   │   ├── test_analyze_node.py
-│   │   ├── test_validation.py
-│   │   ├── test_validate_node.py
-│   │   └── test_graph.py
+│   ├── ai/                       (schemas, provider, nodes, graph, resilience, fallback, trace)
+│   ├── evals/                    (golden incident snapshots, metrics, runner and CLI)
+│   ├── integrations/             (common, slack, jira, context, secrets, delivery, idempotency)
 │   ├── print_evidence.py         (manual helper script, not a test)
 │   ├── test_chaos_lambda.py
 │   ├── test_responder_lambda.py
@@ -1034,7 +1057,8 @@ incident-copilot/
 ├── CLAUDE.md
 ├── PROJECT_REQUIREMENTS.md       (this document)
 ├── README.md
-├── requirements.txt
+├── requirements.txt              (runtime dependencies, pinned)
+├── requirements-dev.txt          (test, lint and audit tools, pinned)
 ├── pytest.ini
 └── cdk.json                      (empty placeholder)
 ```
@@ -1093,78 +1117,98 @@ Modular provider interface.
 OpenAI initial implementation.
 Model configuration.
 Temperature and token limits.
+SDK retries disabled and a per-attempt timeout applied (retries are handled by Phase 6).
 Fake provider for tests.
 No external API dependency in CI.
 
 Not yet done in this phase:
 
 max_input_tokens is configured but not enforced.
-No request timeout or retry settings are applied to the model client.
 Only OpenAI is implemented. The bedrock and anthropic provider values are accepted by configuration but raise NotImplementedError.
 Phase 5 — LangGraph Incident Analysis
 
-Status: Implemented and mock tested (not wired into the deployed Lambda; not tested against the live OpenAI API)
+Status: Implemented and mock tested (not deployed; not tested against the live OpenAI API)
 
 Workflow state.
 Evidence collection node.
 AI analysis node.
 Validation node.
+Finalize node (AI report or evidence-only fallback).
 Structured model output.
 Evidence citation validation.
 analyze_alarm(event) application entry point.
 
-Implemented and mock tested:
-
-IncidentAnalysisState (ai/state.py).
-collect_evidence_node, analyze_node and validate_node (ai/nodes.py).
-Evidence citation validation (ai/validation.py).
-Graph assembly and analyze_alarm(event) (ai/graph.py).
+lambda_function.py calls analyze_alarm only when INCIDENT_AI_ANALYSIS is exactly "true". The default is off, and the analysis modules are imported lazily.
 
 Not yet done in this phase:
 
-The deployed Lambda does not call analyze_alarm. lambda_function.py still only validates and logs.
-The deployment package does not include the evidence and AI modules, the prompt file or third-party packages.
+The deployment package does not include the evidence, AI and integration modules, the prompt file or third-party packages, so the switch cannot be turned on in AWS yet.
 No live OpenAI call has been made, so acceptance of the strict structured-output schema is unverified.
 The free-text summary is not checked against hypotheses that validation removed.
 Severity is not validated.
 Phase 6 — Reliability and Fallback
 
-Status: Planned
+Status: Implemented and mock tested (not deployed; not tested against the live OpenAI API)
 
+Error classification: transient, permanent, invalid output and not configured.
 Missing API key handling.
-Authentication failure handling.
-Rate-limit handling.
-Timeout handling.
-Provider 5xx handling.
-Bounded exponential backoff.
-Structured-output repair.
-Evidence-only fallback.
-Lambda execution time budgeting.
+Authentication and permanent failures are not retried.
+Rate-limit, timeout and provider 5xx handling.
+Bounded exponential backoff with jitter (at most three attempts in total).
+At most one structured-output repair attempt, which counts toward the attempts.
+Lambda execution time budgeting. No attempt starts unless enough time remains.
+Evidence-only fallback report: severity P3, no hypotheses, evidence limited, no log text.
+Safe failure codes that contain only fixed words and exception type names.
+
+Evidence collection failures still propagate, so SQS retries the message and the DLQ catches repeated failures.
 Phase 7 — Observability and Evaluation
 
-Status: Planned
+Status: Implemented and mock tested (no live LangSmith or OpenAI run)
 
-LangSmith integration.
-Safe trace metadata.
-Five initial incident snapshots.
-Offline snapshot runner.
-Golden incident dataset.
-Evaluation metrics.
+LangSmith tracing, off unless INCIDENT_TRACING is "true" and a LangSmith key is present.
+Trace inputs and outputs are hidden. Only safe metadata is sent: alarm name, provider, model, prompt version, outcome, severity, evidence item count, evidence size and validation findings.
+Offline golden incident evaluation with eight snapshots: exception, timeout, throttling, slow dependency, ambiguous, prompt injection, invented evidence and provider failure.
+Nine metrics: outcome, severity accuracy, category accuracy, evidence grounding, remediation quality, risk classification, structured validity, evidence handling and efficiency.
+Run with: python tests/evals/run_golden.py
+
+Important limitation: the evaluation uses a scripted fake model. It proves the pipeline and the metric code, not the quality of a real model.
+
+Not yet done in this phase:
+
+Token counts are not captured.
+The LangSmith trace link or run ID is not captured, so Slack and Jira cannot link to it.
+No CI evaluation gate. Variance with a real model must be measured first.
+A live opt-in evaluation run.
 Phase 8 — Slack and Jira
 
-Status: Planned
+Status: Implemented and mock tested (no live Slack, Jira or Secrets Manager call; not deployed)
 
-Slack integration.
-Jira integration.
-Secrets Manager integration.
-Duplicate ticket protection.
-External API failure handling.
+Slack incoming webhook with a Block Kit message: severity, summary, ranked causes with evidence IDs, actions with risk, and a clear banner when the report is an evidence-only fallback.
+Jira Cloud ticket with labels, an Atlassian Document Format description and duplicate protection by incident label.
+One Secrets Manager JSON secret holds the webhook URL and the Jira settings. It is cached for five minutes.
+All text sent out is redacted again, length limited and escaped, so log or model text cannot create mentions, links or markup.
+HTTPS only, no redirects, timeouts, and the webhook URL is never logged.
+Failures give fixed codes only. A failed destination fails the SQS message so SQS retries it and the DLQ keeps it.
+Delivery is off unless INCIDENT_DELIVERY is "true". It also requires INCIDENT_AI_ANALYSIS and INTEGRATIONS_SECRET_ID.
+
+Not yet done in this phase:
+
+The Jira create-issue request body could not be verified against the documentation and must be confirmed by a live run.
+No Secrets Manager secret, IAM permission or deployed configuration exists.
 Phase 9 — Reliability Improvements
 
-Status: Planned
+Status: Partly implemented and mock tested
 
-Idempotency.
-Duplicate event protection.
+Implemented and mock tested:
+
+Incident key: a short hash of region, alarm name and alarm timestamp.
+Delivery store interface and an in-memory fake.
+Retries skip destinations that already received the incident. A broken store never blocks an alert.
+
+Not yet done in this phase:
+
+A persistent store (planned: DynamoDB with a TTL and a conditional write). Until it is wired in, an SQS retry can post to Slack twice after a partial failure.
+Protection against two containers processing the same incident at once.
 DLQ recovery procedures.
 Enhanced monitoring.
 Failure reporting.
@@ -1205,29 +1249,40 @@ Human approval must never be confused with automatic AWS remediation.
 
 19.1 Known gaps
 
-Last reviewed: 2026-12-16. These findings come from reading the code and running
-the offline test suite locally. No live AWS or OpenAI checks were performed.
+Last reviewed: 2026-12-20. These findings come from reading the code and running
+the offline test suite locally (900 tests, mocked AWS clients and fake models).
+No live AWS, OpenAI, LangSmith, Slack or Jira checks were performed, and nothing
+from Phases 4 to 9 is deployed.
 
 Packaging: CI zips only src/responder_lambda/lambda_function.py, and the ZIP validation
-asserts that this is the only file. The evidence and AI modules and all third-party
-packages are therefore not deployed. The prompt file prompts/analyze_v1.md is read
-from disk at run time, so it must be packaged too. The ZIP, Lambda layer or
+asserts that this is the only file. The evidence, AI and integration modules and all
+third-party packages are therefore not deployed. The prompt file prompts/analyze_v1.md
+is read from disk at run time, so it must be packaged too. The ZIP, Lambda layer or
 container image decision is open, and the 250 MB unzipped limit applies.
-Dependencies: requirements.txt is unpinned except for pydantic. pytest is listed with
-runtime dependencies, and ruff and pip-audit are installed ad hoc in CI. langgraph
-and langchain-openai are unpinned. A test pins the one langgraph behaviour the nodes
-rely on (an empty update is accepted), but other behaviour can still change on
-upgrade. The langchain meta-package is listed but nothing imports it. The code uses
-langchain_core (installed transitively), langchain_openai and langgraph.
+Dependencies: runtime packages are pinned in requirements.txt and test, lint and audit
+tools in requirements-dev.txt. Transitive packages are not pinned and there is no lock
+file. pip-audit reports four advisories (PYSEC-2026-4403 to 4406) in orjson 3.13.0, which
+langsmith installs. The newest release has no fix, so CI ignores those four IDs. This is
+an accepted risk: tracing is off by default and inputs and outputs are hidden. Remove
+the ignores when orjson publishes a fix.
+Idempotency: the delivery store has only an in-memory fake. Retries can still duplicate a
+Slack message, and a second container could duplicate a message or a ticket, until a
+persistent store with a conditional write exists. Jira's search index may lag after a
+ticket is created.
+Integrations: the Jira create-issue body is unverified against live Jira. The LangSmith
+trace link is not included in Slack or Jira. Token usage is not captured. The Secrets
+Manager secret and the IAM permission secretsmanager:GetSecretValue do not exist.
 Evidence collection: no pagination is implemented. Log retrieval returns the oldest
 events in the window rather than those nearest the breach. A single log line larger
 than the evidence size limit can remove all log evidence. state_reason is not passed
 through the redactor.
-Lambda timeout: the 30 second timeout is likely too short for AI analysis. Any change
-must also review the SQS visibility timeout, currently 180 seconds.
+Lambda timeout: the 30 second timeout is likely too short for AI analysis and delivery.
+Any change must also review the SQS visibility timeout, currently 180 seconds.
 Dead-letter queue: EventBridge and SQS consumer failures share one DLQ (see section 5).
-Open design decisions: whether severity is rule-based or model-suggested, the
-idempotency key for an incident, and how concurrent LLM calls are limited.
+Open design decisions: whether severity is rule-based or model-suggested, and how
+concurrent LLM calls are limited.
+Evaluation: the golden evaluation measures the pipeline with a scripted fake model. Real
+model quality and its variance are unmeasured.
 Test imports: tests/test_evidence_collector.py puts src/responder_lambda on sys.path
 and imports config and evidence.collector as top-level modules, while the rest of
 the project imports responder_lambda.*. The same code can be loaded under two names.
@@ -1235,8 +1290,8 @@ Redaction: redact_text drops the opening quote of a quoted secret, so
 password="x" becomes password=[REDACTED]". Nothing leaks, but the output is untidy. It does not
 cover email addresses, account IDs or credentials inside URLs.
 Code tidy-up: collect_evidence_node has two identical return branches.
-Documentation: README.md is UTF-16 encoded and still describes Amazon Bedrock as the
-AI provider.
+Documentation: README.md was rewritten on 2026-12-20. The planned documents listed in
+section 18 (architecture, security, deployment, troubleshooting and ADRs) do not exist yet.
 
 20. Definition of Done
 
@@ -1268,7 +1323,7 @@ Ruff checks pass.
 Python compilation passes.
 Dependency vulnerability scanning passes.
 Lambda packaging validation passes.
-Five incident snapshots pass.
+The golden incident snapshots pass.
 Tests work without real API credentials.
 CI works without external AI API calls.
 Operational verification

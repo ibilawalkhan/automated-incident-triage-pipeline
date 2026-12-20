@@ -528,3 +528,176 @@ def test_fallback_reports_are_delivered_with_a_warning_for_humans():
 
     assert "AI analysis was unavailable" in json.dumps(slack.messages[0])
     assert jira.calls[0][1].analysis_mode == "fallback"
+
+
+# --- idempotency store ------------------------------------------------------------
+
+
+def incident_key():
+    from responder_lambda.integrations.context import compute_incident_key
+
+    return compute_incident_key(EVENT)
+
+
+def test_successes_are_recorded_in_the_store():
+    from responder_lambda.integrations.idempotency import InMemoryDeliveryStore
+
+    store = InMemoryDeliveryStore()
+
+    deliver_incident(
+        make_state(),
+        EVENT,
+        secrets=make_secrets(),
+        slack_client=FakeSlack(),
+        jira_client=FakeJira(),
+        store=store,
+    )
+
+    assert store.get_delivery(incident_key(), "slack") == "sent"
+    assert store.get_delivery(incident_key(), "jira") == "created:INC-1"
+
+
+def test_a_retry_after_a_jira_failure_does_not_post_to_slack_again():
+    from responder_lambda.integrations.idempotency import InMemoryDeliveryStore
+
+    store = InMemoryDeliveryStore()
+    slack = FakeSlack()
+    jira = FakeJira(error=IntegrationError("JIRA_HTTP_500"))
+
+    with pytest.raises(DeliveryError):
+        deliver_incident(
+            make_state(),
+            EVENT,
+            secrets=make_secrets(),
+            slack_client=slack,
+            jira_client=jira,
+            store=store,
+        )
+
+    jira.error = None
+    result = deliver_incident(
+        make_state(),
+        EVENT,
+        secrets=make_secrets(),
+        slack_client=slack,
+        jira_client=jira,
+        store=store,
+    )
+
+    assert len(slack.messages) == 1
+    assert result.summary() == "slack=skipped:sent jira=created:INC-1"
+
+
+def test_a_failed_destination_is_not_recorded():
+    from responder_lambda.integrations.idempotency import InMemoryDeliveryStore
+
+    store = InMemoryDeliveryStore()
+
+    with pytest.raises(DeliveryError):
+        deliver_incident(
+            make_state(),
+            EVENT,
+            secrets=make_secrets(),
+            slack_client=FakeSlack(error=IntegrationError("SLACK_TIMEOUT")),
+            jira_client=FakeJira(),
+            store=store,
+        )
+
+    assert store.get_delivery(incident_key(), "slack") is None
+    assert store.get_delivery(incident_key(), "jira") == "created:INC-1"
+
+
+def test_a_fully_delivered_incident_sends_nothing_and_needs_no_secrets(monkeypatch):
+    from responder_lambda.integrations.idempotency import InMemoryDeliveryStore
+
+    store = InMemoryDeliveryStore()
+    store.record_delivery(incident_key(), "slack", "sent")
+    store.record_delivery(incident_key(), "jira", "created:INC-4")
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("must not be called")
+
+    monkeypatch.setattr(delivery_module, "load_integration_secrets", forbidden)
+    monkeypatch.setattr(delivery_module, "create_http_client", forbidden)
+
+    result = deliver_incident(make_state(), EVENT, secret_id="x", store=store)
+
+    assert result.ok
+    assert result.summary() == "slack=skipped:sent jira=skipped:created:INC-4"
+
+
+def test_a_different_incident_is_not_skipped():
+    from responder_lambda.integrations.idempotency import InMemoryDeliveryStore
+
+    store = InMemoryDeliveryStore()
+    store.record_delivery("some-other-key", "slack", "sent")
+    slack = FakeSlack()
+
+    deliver_incident(
+        make_state(),
+        EVENT,
+        secrets=make_secrets(),
+        slack_client=slack,
+        jira_client=FakeJira(),
+        store=store,
+    )
+
+    assert len(slack.messages) == 1
+
+
+def test_delivery_works_without_a_store():
+    result = deliver_incident(
+        make_state(),
+        EVENT,
+        secrets=make_secrets(),
+        slack_client=FakeSlack(),
+        jira_client=FakeJira(),
+    )
+
+    assert result.summary() == "slack=sent jira=created:INC-1"
+
+
+class BrokenStore:
+    def get_delivery(self, incident_key, destination):
+        raise RuntimeError(f"table down {SECRET}")
+
+    def record_delivery(self, incident_key, destination, detail):
+        raise RuntimeError(f"table down {SECRET}")
+
+
+def test_a_broken_store_never_blocks_delivery_and_is_logged_safely(caplog):
+    slack, jira = FakeSlack(), FakeJira()
+
+    with caplog.at_level(logging.WARNING):
+        result = deliver_incident(
+            make_state(),
+            EVENT,
+            secrets=make_secrets(),
+            slack_client=slack,
+            jira_client=jira,
+            store=BrokenStore(),
+        )
+
+    assert result.summary() == "slack=sent jira=created:INC-1"
+    assert len(slack.messages) == 1
+    assert "Delivery store read failed: RuntimeError" in caplog.text
+    assert "Delivery store write failed: RuntimeError" in caplog.text
+    assert SECRET not in caplog.text
+
+
+def test_only_the_missing_destination_needs_secrets_and_clients(monkeypatch):
+    from responder_lambda.integrations.idempotency import InMemoryDeliveryStore
+
+    store = InMemoryDeliveryStore()
+    store.record_delivery(incident_key(), "slack", "sent")
+    jira = FakeJira()
+
+    deliver_incident(
+        make_state(),
+        EVENT,
+        secrets=make_secrets(),
+        jira_client=jira,
+        store=store,
+    )
+
+    assert len(jira.calls) == 1

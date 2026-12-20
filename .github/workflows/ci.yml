@@ -10,6 +10,7 @@ on:
       - "src/**"
       - "tests/**"
       - "requirements.txt"
+      - "requirements-dev.txt"
       - "pytest.ini"
       - ".github/workflows/**"
 
@@ -37,14 +38,15 @@ jobs:
         with:
           python-version: "3.13"
           cache: "pip"
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
       # Install application dependencies and CI quality/security tools.
       - name: Install dependencies and quality tools
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
-          python -m pip install ruff pip-audit
+          python -m pip install -r requirements-dev.txt
 
       - name: Check Python syntax
         run: |
@@ -60,7 +62,15 @@ jobs:
 
       - name: Scan dependencies for vulnerabilities
         run: |
-          python -m pip_audit -r requirements.txt
+          # orjson is installed by langsmith. Version 3.13.0 is the newest release
+          # and has no fixed version yet. Accepted risk: tracing is off unless
+          # explicitly enabled and inputs and outputs are hidden. Re-check when
+          # orjson publishes a fix, then remove these four ignores.
+          python -m pip_audit -r requirements.txt \
+            --ignore-vuln PYSEC-2026-4403 \
+            --ignore-vuln PYSEC-2026-4404 \
+            --ignore-vuln PYSEC-2026-4405 \
+            --ignore-vuln PYSEC-2026-4406
 
       - name: Package Lambda functions
         run: |

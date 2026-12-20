@@ -1,0 +1,6 @@
+# Everything needed to develop, test and check the project.
+-r requirements.txt
+pytest==9.2.0
+ruff==0.17.6
+pip-audit==2.10.1
+requests==2.34.2

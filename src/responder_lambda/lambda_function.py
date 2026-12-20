@@ -9,9 +9,28 @@ logger.setLevel(logging.INFO)
 # modules yet, so they are imported only when this is exactly "true".
 AI_ANALYSIS_ENV = "INCIDENT_AI_ANALYSIS"
 
+# Delivery to Slack and Jira is a second opt-in. It needs the analysis switch and
+# the name of the Secrets Manager secret that holds the integration credentials.
+DELIVERY_ENV = "INCIDENT_DELIVERY"
+SECRET_ID_ENV = "INTEGRATIONS_SECRET_ID"
+
 
 def ai_analysis_enabled():
     return os.environ.get(AI_ANALYSIS_ENV) == "true"
+
+
+def delivery_enabled():
+    return os.environ.get(DELIVERY_ENV) == "true"
+
+
+def check_delivery_settings():
+    """Fail early and loudly on a half-configured delivery, before any AI cost."""
+
+    if not ai_analysis_enabled():
+        raise ValueError(f"{DELIVERY_ENV} requires {AI_ANALYSIS_ENV}")
+
+    if not os.environ.get(SECRET_ID_ENV):
+        raise ValueError(f"{DELIVERY_ENV} requires {SECRET_ID_ENV}")
 
 
 def run_ai_analysis(incident, context):
@@ -31,7 +50,7 @@ def run_ai_analysis(incident, context):
 
     if evidence_bundle.get("ignored"):
         logger.info("AI analysis skipped: the event does not need investigation.")
-        return
+        return state
 
     report = state.get("incident_report")
 
@@ -40,6 +59,21 @@ def run_ai_analysis(incident, context):
     logger.info("Report hypotheses: %s", len(getattr(report, "hypotheses", None) or []))
     logger.info("Validation findings: %s", len(state.get("validation_errors") or []))
     logger.info("Analysis error code: %s", state.get("error"))
+
+    return state
+
+
+def run_delivery(state, incident):
+    """Send the finished report to Slack and Jira.
+
+    A failure raises DeliveryError, so the caller fails the message and SQS
+    retries it. The error text holds fixed codes only.
+    """
+
+    # Imported here so the Lambda still loads when the modules are not packaged.
+    from responder_lambda.integrations.delivery import deliver_incident
+
+    deliver_incident(state, incident, secret_id=os.environ.get(SECRET_ID_ENV))
 
 
 def process_incident(record, context=None):
@@ -103,8 +137,14 @@ def process_incident(record, context=None):
     logger.info("Alarm state: %s", alarm_state)
     logger.info("Region: %s", region)
 
+    if delivery_enabled():
+        check_delivery_settings()
+
     if ai_analysis_enabled():
-        run_ai_analysis(incident, context)
+        state = run_ai_analysis(incident, context)
+
+        if delivery_enabled():
+            run_delivery(state, incident)
 
 
 def lambda_handler(event, context):

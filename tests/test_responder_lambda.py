@@ -191,6 +191,8 @@ def analysis_on(monkeypatch):
 @pytest.fixture(autouse=True)
 def analysis_off_by_default(monkeypatch):
     monkeypatch.delenv(lambda_function.AI_ANALYSIS_ENV, raising=False)
+    monkeypatch.delenv(lambda_function.DELIVERY_ENV, raising=False)
+    monkeypatch.delenv(lambda_function.SECRET_ID_ENV, raising=False)
 
 
 def test_analysis_is_off_by_default(analysis_calls):
@@ -368,6 +370,244 @@ def test_one_failed_analysis_does_not_block_other_messages(monkeypatch, analysis
 
 def test_missing_analysis_modules_fail_the_message_loudly(monkeypatch, analysis_on):
     monkeypatch.setitem(sys.modules, "responder_lambda.ai.graph", None)
+
+    response = lambda_function.lambda_handler(
+        {"Records": [create_valid_record("not-packaged")]}, None
+    )
+
+    assert response == {"batchItemFailures": [{"itemIdentifier": "not-packaged"}]}
+
+
+# --- Optional delivery to Slack and Jira (off by default) ---------------------------
+
+
+@pytest.fixture
+def delivery_on(monkeypatch, analysis_on):
+    monkeypatch.setenv(lambda_function.DELIVERY_ENV, "true")
+    monkeypatch.setenv(lambda_function.SECRET_ID_ENV, "incident-copilot/integrations")
+
+
+@pytest.fixture
+def delivery_calls(monkeypatch):
+    calls = []
+
+    def fake_deliver(state, event, **kwargs):
+        calls.append((state, event, kwargs))
+
+    monkeypatch.setattr(
+        "responder_lambda.integrations.delivery.deliver_incident", fake_deliver
+    )
+    return calls
+
+
+def test_delivery_is_off_by_default_even_when_analysis_is_on(
+    analysis_on, analysis_calls, delivery_calls
+):
+    lambda_function.process_incident(create_valid_record())
+
+    assert len(analysis_calls) == 1
+    assert delivery_calls == []
+
+
+@pytest.mark.parametrize("value", ["", "false", "True", "TRUE", "1", "yes", " true"])
+def test_only_the_exact_value_true_enables_delivery(
+    monkeypatch, analysis_on, analysis_calls, delivery_calls, value
+):
+    monkeypatch.setenv(lambda_function.DELIVERY_ENV, value)
+
+    lambda_function.process_incident(create_valid_record())
+
+    assert delivery_calls == []
+
+
+def test_delivery_receives_the_final_state_the_event_and_the_secret_name(
+    delivery_on, analysis_calls, delivery_calls
+):
+    lambda_function.process_incident(create_valid_record())
+
+    state, event, kwargs = delivery_calls[0]
+
+    assert state["analysis_mode"] == "ai"
+    assert event["detail"]["alarmName"] == "IncidentTriage-TestAlarm"
+    assert kwargs == {"secret_id": "incident-copilot/integrations"}
+
+
+def test_delivery_runs_after_analysis(delivery_on, monkeypatch):
+    order = []
+
+    monkeypatch.setattr(
+        "responder_lambda.ai.graph.analyze_alarm",
+        lambda event, **kwargs: order.append("analysis") or make_state(),
+    )
+    monkeypatch.setattr(
+        "responder_lambda.integrations.delivery.deliver_incident",
+        lambda state, event, **kwargs: order.append("delivery"),
+    )
+
+    lambda_function.process_incident(create_valid_record())
+
+    assert order == ["analysis", "delivery"]
+
+
+def test_delivery_without_analysis_fails_the_message_and_runs_nothing(
+    monkeypatch, analysis_calls, delivery_calls
+):
+    monkeypatch.setenv(lambda_function.DELIVERY_ENV, "true")
+    monkeypatch.setenv(lambda_function.SECRET_ID_ENV, "x")
+
+    response = lambda_function.lambda_handler(
+        {"Records": [create_valid_record("misconfigured")]}, None
+    )
+
+    assert response == {"batchItemFailures": [{"itemIdentifier": "misconfigured"}]}
+    assert analysis_calls == []
+    assert delivery_calls == []
+
+
+def test_delivery_without_a_secret_name_fails_before_any_model_cost(
+    monkeypatch, analysis_on, analysis_calls, delivery_calls
+):
+    monkeypatch.setenv(lambda_function.DELIVERY_ENV, "true")
+
+    response = lambda_function.lambda_handler(
+        {"Records": [create_valid_record("no-secret")]}, None
+    )
+
+    assert response == {"batchItemFailures": [{"itemIdentifier": "no-secret"}]}
+    assert analysis_calls == []
+    assert delivery_calls == []
+
+
+def test_a_delivery_failure_fails_the_message_so_sqs_retries_it(
+    delivery_on, analysis_calls, monkeypatch, caplog
+):
+    from responder_lambda.integrations.delivery import (
+        DeliveryError,
+        DeliveryResult,
+        DestinationResult,
+    )
+
+    def failing(state, event, **kwargs):
+        raise DeliveryError(
+            DeliveryResult((DestinationResult("slack", False, "SLACK_HTTP_404"),))
+        )
+
+    monkeypatch.setattr(
+        "responder_lambda.integrations.delivery.deliver_incident", failing
+    )
+
+    with caplog.at_level(logging.INFO):
+        response = lambda_function.lambda_handler(
+            {"Records": [create_valid_record("retry-me")]}, None
+        )
+
+    assert response == {"batchItemFailures": [{"itemIdentifier": "retry-me"}]}
+    assert "DELIVERY_FAILED slack=SLACK_HTTP_404" in caplog.text
+
+
+def test_a_delivery_failure_does_not_block_other_messages(
+    delivery_on, analysis_calls, monkeypatch
+):
+    def flaky(state, event, **kwargs):
+        if event["detail"]["alarmName"] == "BrokenAlarm":
+            raise RuntimeError("down")
+
+    monkeypatch.setattr(
+        "responder_lambda.integrations.delivery.deliver_incident", flaky
+    )
+
+    broken = json.loads(create_valid_record()["body"])
+    broken["detail"]["alarmName"] = "BrokenAlarm"
+
+    response = lambda_function.lambda_handler(
+        {
+            "Records": [
+                {"messageId": "broken", "body": json.dumps(broken)},
+                create_valid_record("fine"),
+            ]
+        },
+        None,
+    )
+
+    assert response == {"batchItemFailures": [{"itemIdentifier": "broken"}]}
+
+
+def test_an_analysis_failure_means_nothing_is_delivered(
+    delivery_on, delivery_calls, monkeypatch
+):
+    def broken(event, **kwargs):
+        raise RuntimeError("AWS unavailable")
+
+    monkeypatch.setattr("responder_lambda.ai.graph.analyze_alarm", broken)
+
+    response = lambda_function.lambda_handler(
+        {"Records": [create_valid_record("analysis-down")]}, None
+    )
+
+    assert response == {"batchItemFailures": [{"itemIdentifier": "analysis-down"}]}
+    assert delivery_calls == []
+
+
+def test_ignored_events_are_passed_on_and_the_delivery_layer_skips_them(
+    delivery_on, delivery_calls, monkeypatch
+):
+    monkeypatch.setattr(
+        "responder_lambda.ai.graph.analyze_alarm",
+        lambda event, **kwargs: {
+            "event": event,
+            "evidence_bundle": {"ignored": True},
+            "incident_report": None,
+        },
+    )
+
+    lambda_function.process_incident(create_valid_record())
+
+    assert delivery_calls[0][0]["evidence_bundle"] == {"ignored": True}
+
+
+def test_validation_failures_never_start_delivery(
+    delivery_on, delivery_calls, analysis_calls
+):
+    response = lambda_function.lambda_handler(
+        {"Records": [{"messageId": "bad", "body": "{invalid-json}"}]}, None
+    )
+
+    assert response == {"batchItemFailures": [{"itemIdentifier": "bad"}]}
+    assert delivery_calls == []
+
+
+def test_integration_modules_are_not_imported_when_delivery_is_off(
+    monkeypatch, analysis_on, analysis_calls
+):
+    monkeypatch.setitem(sys.modules, "responder_lambda.integrations", None)
+    monkeypatch.setitem(sys.modules, "responder_lambda.integrations.delivery", None)
+
+    response = lambda_function.lambda_handler(
+        {"Records": [create_valid_record()]}, None
+    )
+
+    assert response == {"batchItemFailures": []}
+
+
+def test_file_loads_when_the_integration_modules_are_not_packaged(monkeypatch):
+    monkeypatch.setitem(sys.modules, "responder_lambda.integrations", None)
+    monkeypatch.setitem(sys.modules, "responder_lambda.integrations.delivery", None)
+
+    fresh_spec = importlib.util.spec_from_file_location(
+        "responder_lambda_fresh_load_two", module_path
+    )
+    fresh_module = importlib.util.module_from_spec(fresh_spec)
+    fresh_spec.loader.exec_module(fresh_module)
+
+    response = fresh_module.lambda_handler({"Records": [create_valid_record()]}, None)
+
+    assert response == {"batchItemFailures": []}
+
+
+def test_missing_integration_modules_fail_the_message_loudly(
+    delivery_on, analysis_calls, monkeypatch
+):
+    monkeypatch.setitem(sys.modules, "responder_lambda.integrations.delivery", None)
 
     response = lambda_function.lambda_handler(
         {"Records": [create_valid_record("not-packaged")]}, None

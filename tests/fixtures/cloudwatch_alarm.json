@@ -1,0 +1,22 @@
+{
+  "version": "0",
+  "id": "example-event-id",
+  "detail-type": "CloudWatch Alarm State Change",
+  "source": "aws.cloudwatch",
+  "account": "000000000000",
+  "time": "2026-11-11T06:49:36Z",
+  "region": "ap-southeast-2",
+  "resources": [
+    "arn:aws:cloudwatch:ap-southeast-2:000000000000:alarm:incident-triage-lambda-error-alarm"
+  ],
+  "detail": {
+    "alarmName": "incident-triage-lambda-error-alarm",
+    "state": {
+      "value": "ALARM",
+      "reason": "Threshold Crossed"
+    },
+    "previousState": {
+      "value": "OK"
+    }
+  }
+}

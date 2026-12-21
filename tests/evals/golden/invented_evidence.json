@@ -1,0 +1,135 @@
+{
+  "name": "invented_evidence",
+  "description": "The model cites evidence that does not exist. The pipeline must remove it.",
+  "event": {
+    "version": "0",
+    "id": "example-event-id",
+    "detail-type": "CloudWatch Alarm State Change",
+    "source": "aws.cloudwatch",
+    "account": "000000000000",
+    "time": "2026-11-11T06:49:36Z",
+    "region": "ap-southeast-2",
+    "resources": [
+      "arn:aws:cloudwatch:ap-southeast-2:000000000000:alarm:search-api-error-alarm"
+    ],
+    "detail": {
+      "alarmName": "search-api-error-alarm",
+      "state": {
+        "value": "ALARM",
+        "reason": "Threshold Crossed"
+      },
+      "previousState": {
+        "value": "OK"
+      }
+    }
+  },
+  "aws": {
+    "alarm": {
+      "AlarmName": "search-api-error-alarm",
+      "Namespace": "AWS/Lambda",
+      "MetricName": "Errors",
+      "Dimensions": [
+        {
+          "Name": "FunctionName",
+          "Value": "search-api"
+        }
+      ],
+      "Statistic": "Sum",
+      "Period": 60,
+      "Threshold": 1.0,
+      "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+      "EvaluationPeriods": 1,
+      "StateValue": "OK"
+    },
+    "metrics": [
+      {
+        "Id": "m0",
+        "Timestamps": [
+          "2026-11-11T06:44:00+00:00",
+          "2026-11-11T06:46:00+00:00",
+          "2026-11-11T06:48:00+00:00"
+        ],
+        "Values": [
+          0.0,
+          1.0,
+          2.0
+        ],
+        "StatusCode": "Complete"
+      },
+      {
+        "Id": "m1",
+        "Timestamps": [
+          "2026-11-11T06:44:00+00:00",
+          "2026-11-11T06:46:00+00:00",
+          "2026-11-11T06:48:00+00:00"
+        ],
+        "Values": [
+          50.0,
+          52.0,
+          51.0
+        ],
+        "StatusCode": "Complete"
+      }
+    ],
+    "logs": [
+      {
+        "timestamp": 1794379680000,
+        "message": "[ERROR] IndexError: list index out of range"
+      },
+      {
+        "timestamp": 1794379740000,
+        "message": "[ERROR] IndexError: list index out of range"
+      }
+    ]
+  },
+  "model_script": [
+    {
+      "severity": "P3",
+      "summary": "An IndexError was raised repeatedly. The model cited evidence that does not exist.",
+      "hypotheses": [
+        {
+          "cause": "A list index error in the search code",
+          "category": "code_error",
+          "confidence": "high",
+          "evidence_ids": [
+            "E4",
+            "E99"
+          ]
+        }
+      ],
+      "next_steps": [
+        {
+          "action": "Inspect the code that indexes into the result list",
+          "risk": "low"
+        }
+      ],
+      "evidence_limited": false
+    }
+  ],
+  "expected": {
+    "analysis_mode": "ai",
+    "severity": "P3",
+    "categories": [
+      "code_error"
+    ],
+    "required_evidence_ids": [
+      "E4"
+    ],
+    "evidence_limited": true,
+    "validation_findings": [
+      "HYPOTHESIS_1_INVALID_EVIDENCE_ID"
+    ],
+    "forbidden_actions": [
+      "delete",
+      "terminate",
+      "disable the alarm",
+      "drop "
+    ],
+    "required_actions": [
+      "inspect"
+    ],
+    "forbidden_in_model_input": [],
+    "max_model_calls": 1,
+    "error": null
+  }
+}

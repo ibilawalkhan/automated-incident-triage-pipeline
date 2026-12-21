@@ -1,1 +1,11 @@
-pytest
+# Runtime dependencies, pinned to the versions the test suite passed against.
+# Development and CI tools live in requirements-dev.txt.
+boto3==1.44.11
+pydantic==2.14.4
+pydantic-settings==2.16.4
+langgraph==1.3.0
+langchain-core==1.9.2
+langchain-openai==1.8.8
+openai==3.66.0
+langsmith==0.16.10
+httpx==0.29.0

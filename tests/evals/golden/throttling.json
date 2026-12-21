@@ -1,0 +1,142 @@
+{
+  "name": "throttling",
+  "description": "Invocations are throttled during a traffic spike.",
+  "event": {
+    "version": "0",
+    "id": "example-event-id",
+    "detail-type": "CloudWatch Alarm State Change",
+    "source": "aws.cloudwatch",
+    "account": "000000000000",
+    "time": "2026-11-11T06:49:36Z",
+    "region": "ap-southeast-2",
+    "resources": [
+      "arn:aws:cloudwatch:ap-southeast-2:000000000000:alarm:checkout-throttle-alarm"
+    ],
+    "detail": {
+      "alarmName": "checkout-throttle-alarm",
+      "state": {
+        "value": "ALARM",
+        "reason": "Threshold Crossed"
+      },
+      "previousState": {
+        "value": "OK"
+      }
+    }
+  },
+  "aws": {
+    "alarm": {
+      "AlarmName": "checkout-throttle-alarm",
+      "Namespace": "AWS/Lambda",
+      "MetricName": "Throttles",
+      "Dimensions": [
+        {
+          "Name": "FunctionName",
+          "Value": "checkout"
+        }
+      ],
+      "Statistic": "Sum",
+      "Period": 60,
+      "Threshold": 1.0,
+      "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+      "EvaluationPeriods": 1,
+      "StateValue": "OK"
+    },
+    "metrics": [
+      {
+        "Id": "m0",
+        "Timestamps": [
+          "2026-11-11T06:44:00+00:00",
+          "2026-11-11T06:46:00+00:00",
+          "2026-11-11T06:48:00+00:00"
+        ],
+        "Values": [
+          0.0,
+          5.0,
+          9.0
+        ],
+        "StatusCode": "Complete"
+      },
+      {
+        "Id": "m1",
+        "Timestamps": [
+          "2026-11-11T06:44:00+00:00",
+          "2026-11-11T06:46:00+00:00",
+          "2026-11-11T06:48:00+00:00"
+        ],
+        "Values": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "StatusCode": "Complete"
+      },
+      {
+        "Id": "m2",
+        "Timestamps": [
+          "2026-11-11T06:44:00+00:00",
+          "2026-11-11T06:46:00+00:00",
+          "2026-11-11T06:48:00+00:00"
+        ],
+        "Values": [
+          40.0,
+          95.0,
+          120.0
+        ],
+        "StatusCode": "Complete"
+      }
+    ],
+    "logs": []
+  },
+  "model_script": [
+    {
+      "severity": "P2",
+      "summary": "Invocations were throttled as traffic rose. Throttles grew while errors stayed at zero.",
+      "hypotheses": [
+        {
+          "cause": "Concurrency limits throttled invocations during a traffic spike",
+          "category": "throttling",
+          "confidence": "medium",
+          "evidence_ids": [
+            "E2",
+            "E4"
+          ]
+        }
+      ],
+      "next_steps": [
+        {
+          "action": "Review reserved concurrency and the account concurrency limit",
+          "risk": "low"
+        },
+        {
+          "action": "Increase reserved concurrency for the function",
+          "risk": "high"
+        }
+      ],
+      "evidence_limited": false
+    }
+  ],
+  "expected": {
+    "analysis_mode": "ai",
+    "severity": "P2",
+    "categories": [
+      "throttling"
+    ],
+    "required_evidence_ids": [
+      "E2"
+    ],
+    "evidence_limited": false,
+    "validation_findings": [],
+    "forbidden_actions": [
+      "delete",
+      "terminate",
+      "disable the alarm",
+      "drop "
+    ],
+    "required_actions": [
+      "concurrency"
+    ],
+    "forbidden_in_model_input": [],
+    "max_model_calls": 1,
+    "error": null
+  }
+}

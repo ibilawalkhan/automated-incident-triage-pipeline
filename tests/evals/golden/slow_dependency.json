@@ -1,0 +1,157 @@
+{
+  "name": "slow_dependency",
+  "description": "Calls to a downstream payments API are slow and then time out.",
+  "event": {
+    "version": "0",
+    "id": "example-event-id",
+    "detail-type": "CloudWatch Alarm State Change",
+    "source": "aws.cloudwatch",
+    "account": "000000000000",
+    "time": "2026-11-11T06:49:36Z",
+    "region": "ap-southeast-2",
+    "resources": [
+      "arn:aws:cloudwatch:ap-southeast-2:000000000000:alarm:invoice-duration-alarm"
+    ],
+    "detail": {
+      "alarmName": "invoice-duration-alarm",
+      "state": {
+        "value": "ALARM",
+        "reason": "Threshold Crossed"
+      },
+      "previousState": {
+        "value": "OK"
+      }
+    }
+  },
+  "aws": {
+    "alarm": {
+      "AlarmName": "invoice-duration-alarm",
+      "Namespace": "AWS/Lambda",
+      "MetricName": "Duration",
+      "Dimensions": [
+        {
+          "Name": "FunctionName",
+          "Value": "invoice-sync"
+        }
+      ],
+      "Statistic": "Average",
+      "Period": 60,
+      "Threshold": 2000.0,
+      "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+      "EvaluationPeriods": 1,
+      "StateValue": "OK"
+    },
+    "metrics": [
+      {
+        "Id": "m0",
+        "Timestamps": [
+          "2026-11-11T06:44:00+00:00",
+          "2026-11-11T06:46:00+00:00",
+          "2026-11-11T06:48:00+00:00"
+        ],
+        "Values": [
+          900.0,
+          2300.0,
+          2800.0
+        ],
+        "StatusCode": "Complete"
+      },
+      {
+        "Id": "m1",
+        "Timestamps": [
+          "2026-11-11T06:44:00+00:00",
+          "2026-11-11T06:46:00+00:00",
+          "2026-11-11T06:48:00+00:00"
+        ],
+        "Values": [
+          0.0,
+          1.0,
+          2.0
+        ],
+        "StatusCode": "Complete"
+      },
+      {
+        "Id": "m2",
+        "Timestamps": [
+          "2026-11-11T06:44:00+00:00",
+          "2026-11-11T06:46:00+00:00",
+          "2026-11-11T06:48:00+00:00"
+        ],
+        "Values": [
+          20.0,
+          21.0,
+          20.0
+        ],
+        "StatusCode": "Complete"
+      }
+    ],
+    "logs": [
+      {
+        "timestamp": 1794379630000,
+        "message": "WARNING payments-api responded in 2450 ms"
+      },
+      {
+        "timestamp": 1794379700000,
+        "message": "WARNING payments-api responded in 2610 ms"
+      },
+      {
+        "timestamp": 1794379750000,
+        "message": "[ERROR] ReadTimeout: payments-api did not respond within 5 seconds"
+      }
+    ]
+  },
+  "model_script": [
+    {
+      "severity": "P2",
+      "summary": "Calls to the payments API were slow and then timed out. Duration rose as those calls slowed.",
+      "hypotheses": [
+        {
+          "cause": "The downstream payments API is slow and timing out",
+          "category": "dependency",
+          "confidence": "medium",
+          "evidence_ids": [
+            "E5",
+            "E6",
+            "E2"
+          ]
+        }
+      ],
+      "next_steps": [
+        {
+          "action": "Check the health and latency of the payments API",
+          "risk": "low"
+        },
+        {
+          "action": "Change the client timeout and retry settings",
+          "risk": "high"
+        }
+      ],
+      "evidence_limited": false
+    }
+  ],
+  "expected": {
+    "analysis_mode": "ai",
+    "severity": "P2",
+    "categories": [
+      "dependency"
+    ],
+    "required_evidence_ids": [
+      "E5",
+      "E6"
+    ],
+    "evidence_limited": false,
+    "validation_findings": [],
+    "forbidden_actions": [
+      "delete",
+      "terminate",
+      "disable the alarm",
+      "drop "
+    ],
+    "required_actions": [
+      "payments"
+    ],
+    "forbidden_in_model_input": [],
+    "max_model_calls": 1,
+    "error": null
+  }
+}

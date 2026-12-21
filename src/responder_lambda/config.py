@@ -67,6 +67,13 @@ class AIProviderConfig(BaseSettings):
         validation_alias="OPENAI_API_KEY",
     )
 
+    # Name of the Secrets Manager secret holding the key, used when
+    # OPENAI_API_KEY is not set. See ai/openai_key.py.
+    openai_secret_id: str | None = Field(
+        default=None,
+        validation_alias="OPENAI_SECRET_ID",
+    )
+
     # Retry, timeout and time-budget settings used by ai/resilience.py.
     # allow_inf_nan=False rejects "nan" and "inf" from environment variables.
     max_attempts: int = Field(default=3, ge=1)

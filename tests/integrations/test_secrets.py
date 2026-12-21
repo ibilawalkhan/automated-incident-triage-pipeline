@@ -3,7 +3,7 @@ import logging
 
 import pytest
 
-from responder_lambda.integrations import secrets as secrets_module
+from responder_lambda import aws_secrets
 from responder_lambda.integrations.common.errors import IntegrationError
 from responder_lambda.integrations.secrets import (
     CACHE_SECONDS,
@@ -173,7 +173,7 @@ def test_the_default_client_uses_the_agreed_region(monkeypatch):
         created.update(service=service, **kwargs)
         return client_returning(valid_secret())
 
-    monkeypatch.setattr(secrets_module.boto3, "client", fake_client)
+    monkeypatch.setattr(aws_secrets.boto3, "client", fake_client)
 
     load_integration_secrets("id")
 

@@ -5,15 +5,14 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-import boto3
 from pydantic import BaseModel, ConfigDict, SecretStr
 
+from responder_lambda.aws_secrets import SecretReadError, read_secret_string
 from responder_lambda.integrations.common.errors import IntegrationError
 from responder_lambda.integrations.common.http import https_parts
 
 logger = logging.getLogger(__name__)
 
-REGION = "ap-southeast-2"
 CACHE_SECONDS = 300.0
 
 SLACK_WEBHOOK_HOST = "hooks.slack.com"
@@ -116,19 +115,13 @@ def load_integration_secrets(
     if cached and clock() - cached[0] < CACHE_SECONDS:
         return cached[1]
 
-    secrets_client = client or boto3.client("secretsmanager", region_name=REGION)
-
     try:
-        response = secrets_client.get_secret_value(SecretId=secret_id)
-    # Deliberate failure boundary: AWS error text can include the secret's name
-    # and account details, so only the exception type is kept.
-    except Exception as error:  # noqa: BLE001
-        raise IntegrationError(f"SECRET_UNAVAILABLE:{type(error).__name__}") from None
-
-    secret_string = response.get("SecretString") if isinstance(response, dict) else None
-
-    if not isinstance(secret_string, str):
-        raise IntegrationError("SECRET_INVALID_JSON")
+        secret_string = read_secret_string(secret_id, client=client)
+    except SecretReadError as error:
+        code = (
+            "SECRET_INVALID_JSON" if error.code == "SECRET_NOT_A_STRING" else error.code
+        )
+        raise IntegrationError(code) from None
 
     secrets = parse_integration_secrets(secret_string)
 

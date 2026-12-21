@@ -13,6 +13,7 @@ from responder_lambda.ai.nodes import (
     finalize_node,
     validate_node,
 )
+from responder_lambda.ai.openai_key import with_openai_api_key
 from responder_lambda.ai.provider import ProviderConfigurationError, get_chat_model
 from responder_lambda.ai.resilience import FAILURE_NOT_CONFIGURED, RetryPolicy
 from responder_lambda.ai.state import IncidentAnalysisState
@@ -91,7 +92,7 @@ def build_graph(
             ai_config = AIProviderConfig()
 
             if chat_model is None:
-                chat_model = get_chat_model(ai_config)
+                chat_model = get_chat_model(with_openai_api_key(ai_config))
 
             run_budget = budget or TimeBudget.from_lambda_context(
                 context,

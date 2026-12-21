@@ -34,7 +34,7 @@ PYTHON_VERSION = "3.13"
 # Application folders and files that belong in the package. Everything else in
 # src/responder_lambda (the placeholder handler.py, caches, the duplicate
 # lambda_function.py) is left out.
-APP_FILES = ("config.py",)
+APP_FILES = ("aws_secrets.py", "config.py")
 APP_DIRECTORIES = ("ai", "evidence", "integrations", "prompts")
 
 # The Lambda Python runtime already provides these, and AWS keeps them patched.
@@ -44,7 +44,9 @@ RUNTIME_PROVIDED = ("boto3", "botocore", "s3transfer", "jmespath")
 # Names a valid package must contain.
 REQUIRED_ENTRIES = (
     "lambda_function.py",
+    "responder_lambda/aws_secrets.py",
     "responder_lambda/config.py",
+    "responder_lambda/ai/openai_key.py",
     "responder_lambda/ai/graph.py",
     "responder_lambda/evidence/collector.py",
     "responder_lambda/integrations/delivery.py",

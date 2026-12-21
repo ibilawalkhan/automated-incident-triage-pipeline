@@ -29,7 +29,7 @@ REQUIRED_KEYS = {"name", "description", "event", "aws", "model_script", "expecte
 # Settings that could change a run. They are removed while the runner works, so
 # the result never depends on the developer's environment.
 HERMETIC_PREFIXES = ("AI_", "INCIDENT_", "LANGSMITH_", "LANGCHAIN_")
-HERMETIC_NAMES = ("OPENAI_API_KEY",)
+HERMETIC_NAMES = ("OPENAI_API_KEY", "OPENAI_SECRET_ID")
 
 
 @dataclass(frozen=True)

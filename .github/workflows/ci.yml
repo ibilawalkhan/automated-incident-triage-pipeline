@@ -9,6 +9,7 @@ on:
     paths:
       - "src/**"
       - "tests/**"
+      - "scripts/**"
       - "requirements.txt"
       - "requirements-dev.txt"
       - "pytest.ini"
@@ -50,11 +51,11 @@ jobs:
 
       - name: Check Python syntax
         run: |
-          python -m compileall -q src tests
+          python -m compileall -q src tests scripts
 
       - name: Run Ruff linting
         run: |
-          python -m ruff check src tests
+          python -m ruff check src tests scripts
 
       - name: Run unit tests
         run: |
@@ -80,8 +81,11 @@ jobs:
           zip -j dist/chaos_lambda.zip \
             src/chaos_lambda/lambda_function.py
 
-          zip -j dist/responder_lambda.zip \
-            src/responder_lambda/lambda_function.py
+          # The Responder package holds the handler, the application package and
+          # the pinned dependencies, built for the Lambda's x86_64 architecture.
+          python scripts/package_responder.py build \
+            --platform manylinux2014_x86_64 \
+            --output dist/responder_lambda.zip
 
       # Verify ZIP contents and integrity before uploading deployment artifacts.
       - name: Validate Lambda ZIP packages
@@ -89,9 +93,10 @@ jobs:
           python - <<'PY'
           import zipfile
 
+          # The Chaos Lambda is a single file. The Responder package is
+          # validated by the next step.
           packages = {
               "dist/chaos_lambda.zip": "lambda_function.py",
-              "dist/responder_lambda.zip": "lambda_function.py",
           }
 
           for archive, expected_file in packages.items():
@@ -108,8 +113,16 @@ jobs:
 
               print(f"Validated: {archive}")
 
-          print("All Lambda packages validated successfully.")
+          print("Chaos Lambda package validated successfully.")
           PY
+
+      # Check required files, forbidden files, size limits and ZIP integrity, then
+      # unzip the package and import the code from it alone, with no site-packages.
+      - name: Validate Responder Lambda package
+        run: |
+          python scripts/package_responder.py validate \
+            --archive dist/responder_lambda.zip \
+            --smoke
 
       # Upload validated packages so CD can reuse the exact artifacts
       # produced by this CI run without rebuilding them.
